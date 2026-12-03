@@ -127,6 +127,34 @@
     html.theme-dark body.signed-in .tl::before { background: rgba(255, 255, 255, 0.12); }
     html.theme-dark body.signed-in .tl-dot { box-shadow: 0 0 0 4px rgba(14, 19, 28, 0.95); }
     html.theme-dark body.signed-in .tl-card { background: rgba(10, 14, 22, 0.85); border-color: var(--fleet-border); }
+    html.theme-dark body.signed-in .tl-item.tone-green {
+      --tone: #2dd4bf;
+      --tone-bg: rgba(45, 212, 191, 0.14);
+      --tone-ink: #99f6e4;
+    }
+    html.theme-dark body.signed-in .tl-item.tone-amber {
+      --tone: #fbbf24;
+      --tone-bg: rgba(251, 191, 36, 0.14);
+      --tone-ink: #fde68a;
+    }
+    html.theme-dark body.signed-in .tl-item.tone-red {
+      --tone: #fb7185;
+      --tone-bg: rgba(251, 113, 133, 0.14);
+      --tone-ink: #fecdd3;
+    }
+    html.theme-dark body.signed-in .tl-item.tone-red .tl-card {
+      border-color: rgba(251, 113, 133, 0.35);
+      background: rgba(10, 14, 22, 0.85);
+    }
+    html.theme-dark body.signed-in .tl-note blockquote { color: #e8ecf3; }
+    html.theme-dark body.signed-in .tl-dot { box-shadow: 0 0 0 4px rgba(10, 14, 22, 0.95); }
+    html.theme-dark body.signed-in .tl-more { color: var(--fleet-cyan); }
+    html.theme-dark body.signed-in .tl-latest { background: rgba(34, 211, 238, 0.22); color: #f0f4f8; }
+    html.theme-dark body.signed-in .hist-tools button.on {
+      background: rgba(251, 113, 133, 0.14);
+      border-color: rgba(251, 113, 133, 0.4);
+      color: #fecdd3;
+    }
     html.theme-dark body.signed-in .now-card { background: rgba(34, 211, 238, 0.06); border-color: rgba(34, 211, 238, 0.22); }
     html.theme-dark body.signed-in .hist-tools button { background: rgba(8, 11, 18, 0.6); border-color: var(--fleet-border); color: var(--muted); }
     html.theme-dark body.signed-in .remark-composer { background: rgba(8, 11, 18, 0.55); border-color: var(--fleet-border); }
@@ -2086,7 +2114,7 @@
       const row = (k, v) => rows.push(`<div class="flex gap-2"><span class="shrink-0" style="color:var(--muted); min-width:7rem;">${k}</span><span>${v}</span></div>`);
       if (t.issue_description) row("Problem found", esc(t.issue_description));
       if (t.repair_venue) row("Repair route", t.repair_venue === "in_house" ? "On site (in-house)" : "Off site (vendor)");
-      if (t.parts_required) row("Parts needed", esc(t.parts_required));
+      if (t.parts_required) row("Parts request", esc(t.parts_required));
       if (t.dispatch_details) row("Parts supply update", esc(t.dispatch_details));
       if (t.parts_received_note) row("Site store receipt", esc(t.parts_received_note));
       if (t.parts_issue_note) rows.push(`<div class="rounded-lg px-3 py-2 mt-1" style="background:#fdeef1; color:#9f1239;"><strong>Wrong or defective parts:</strong> ${esc(t.parts_issue_note)}</div>`);
@@ -2155,7 +2183,12 @@
         }
         case "pending_dispatch": {
           const central = choiceVal(t, "central");
-          let body = `${lbl("Next step")}${stepSelect(t, "central", "How will these parts reach site?", [
+          const req = t.parts_required
+            ? `<div class="rounded-lg px-3 py-2.5 mb-2.5" style="border:1px solid var(--line); background:rgba(34,211,238,0.06);">
+              <div class="label mb-1">Parts request from mechanical team</div>
+              <div class="text-sm" style="color:var(--ink);">${esc(t.parts_required)}</div></div>`
+            : "";
+          let body = `${req}${lbl("Next step")}${stepSelect(t, "central", "How will these parts reach site?", [
             { value: "dispatch", label: "Dispatch from central store" },
             { value: "local", label: "Ask mechanical team to buy locally" }
           ])}`;
@@ -2325,7 +2358,7 @@
       "vendor.machine_sent": { title: "Machine Sent to Vendor", label: "Dispatch details" },
       "vendor.machine_received": { title: "Machine Received — Breakdown Cleared", label: "Receipt remarks" },
       "parts.available": { title: "Spares Available — Repair Started" },
-      "parts.requested": { title: "Parts Requested — Not in Site Store", label: "Parts needed" },
+      "parts.requested": { title: "Parts Requested — Not in Site Store", label: "Parts request" },
       "parts.dispatched": { title: "Parts Dispatched by Central Store", label: "Remarks" },
       "parts.local_purchase_requested": { title: "Central Store Asked for Local Purchase", label: "Remark" },
       "parts.ordered_locally": { title: "Parts Ordered Locally", label: "Order details" },
@@ -2337,12 +2370,23 @@
     };
     const dateShort = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
 
+  const NOTE_ALWAYS_VISIBLE = new Set([
+      "parts.requested",
+      "inspection.completed_in_house",
+      "inspection.completed_outside"
+    ]);
+
     function eventView(e) {
       const copy = EVENT_COPY[e.type] || { title: `Status Changed to ${stageLabel(e.to_status)}`, label: "Note" };
       const p = e.payload || {};
       const tone = TONE[e.tone] || "amber";
-      // A hand-over chip appears only when the ticket changes hands, never as "Moved to <column>".
-      return { title: copy.title, label: copy.label || "Note", tone, glyph: TONE_GLYPH[e.tone] || "•" };
+      return {
+        title: copy.title,
+        label: copy.label || "Note",
+        tone,
+        glyph: TONE_GLYPH[e.tone] || "•",
+        notePinned: NOTE_ALWAYS_VISIBLE.has(e.type)
+      };
     }
 
     const NOW_TEXT = {
@@ -2412,8 +2456,8 @@
                 <div class="tl-time" title="${esc(formatDateTime(e.created_at))}">${formatDuration(hoursSince(e.created_at))} ago</div>
               </div>
               <div class="tl-by">${esc(who)}</div>
-              ${e.note ? `<button type="button" class="tl-more" data-note-toggle="${e.event_id}">${showDetails ? "Hide details" : "View details"}</button>` : ""}
-              ${e.note && showDetails ? `<div class="tl-note"><span class="tl-note-label">${esc(v.label)}</span>
+              ${e.note && !v.notePinned ? `<button type="button" class="tl-more" data-note-toggle="${e.event_id}">${showDetails ? "Hide details" : "View details"}</button>` : ""}
+              ${e.note && (showDetails || v.notePinned) ? `<div class="tl-note"><span class="tl-note-label">${esc(v.label)}</span>
                 <blockquote>${esc(e.note)}</blockquote></div>` : ""}
             </div>
           </div>`;

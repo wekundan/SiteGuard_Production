@@ -193,7 +193,7 @@ def sla_due_at(status_: TicketStatus, stage_entered_at: datetime, eta_date: Opti
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-insecure-secret-change-me").encode()
 TOKEN_TTL_SECONDS = 12 * 3600
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD") or "siteguard123"  # `or`: blank env var falls back too
-APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.11.10")
+APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.12.0")
 
 
 def hash_password(password: str) -> str:
@@ -1282,10 +1282,11 @@ def receive_spares(
     if ticket.status != S.IN_TRANSIT:
         raise HTTPException(status_code=409, detail="This ticket is not awaiting spare receipt.")
     entry = ((payload.note if payload else None) or "").strip()
-    move_ticket(db, ticket, S.REPAIR_IN_PROGRESS, actor, note=entry or None)
+    receipt = entry or "Received at site"
+    move_ticket(db, ticket, S.REPAIR_IN_PROGRESS, actor, note=receipt)
     ticket.eta_date = None
     ticket.parts_issue_note = None  # whatever was wrong has now been replaced
-    ticket.parts_received_note = entry or "Received at site"
+    ticket.parts_received_note = receipt
     return finish(db, ticket)
 
 

@@ -135,7 +135,7 @@ with TestClient(main.app) as c:
     check(all(e["phase"] and e["tone"] in ("success", "pending", "problem") for e in raw_events), "events carry phase and tone")
     check(raw_events[1]["payload"] == {"venue": "in_house"} and raw_events[1]["note"] == "Hydraulic hose burst", "inspection: clean note plus structured payload")
     check(raw_events[2]["note"] == "Hose 1in x2", "no display prefix is stored in notes")
-    check(raw_events[3]["payload"] == {"eta_date": "2030-01-01"} and raw_events[4]["note"] is None, "dispatch keeps its ETA; receipt without an entry has no note")
+    check(raw_events[3]["payload"] == {"eta_date": "2030-01-01"} and raw_events[4]["note"] == "Received at site", "dispatch keeps its ETA; receipt without GRN still has a history note")
     check(raw_events[-1]["note"] == "Hydraulic hose burst", "closure event carries the root cause as its note")
 
     # --- Parts: central store supplies or asks site to buy; wrong parts loop back -----------

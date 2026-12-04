@@ -2214,15 +2214,18 @@
           return body;
         }
         case "pending_dispatch": {
-          const central = choiceVal(t, "central");
-          let body = `${lbl("Next step")}${stepSelect(t, "central", "How will these parts reach site?", [
+          const replacement = !!(t.parts_issue_note && t.parts_source === "central");
+          const central = replacement ? "dispatch" : choiceVal(t, "central");
+          let body = replacement
+            ? `<div class="text-[13px] mb-2" style="color:var(--muted);">Wrong parts were reported. Attach challan/PO for the replacement shipment and confirm dispatch.</div>`
+            : `${lbl("Next step")}${stepSelect(t, "central", "How will these parts reach site?", [
             { value: "dispatch", label: "Supply from central store" },
             { value: "local", label: "Ask mechanical team to buy locally" }
           ])}`;
           if (central === "dispatch") {
             body += `<div class="space-y-2.5 mt-2.5">
               ${dispatchAttachStatus(t)}
-              ${upload(t, "dispatch", "Attach challan / PO (PDF or photo, max 5 MB)")}
+              ${upload(t, "dispatch", replacement ? "Attach replacement challan / PO (PDF or photo, max 5 MB)" : "Attach challan / PO (PDF or photo, max 5 MB)")}
               ${input(t, "dispatchnote", 'placeholder="What was sent, transporter, LR/ challan number, etc."')}
               <div>${lbl("Expected on site by")}<input data-draft="${t.ticket_id}:eta" type="date" value="${dv(t, "eta") || daysFromNowDate(2)}" class="field" /></div>
               ${btn("dispatch", t, "Confirm dispatch", "primary")}
@@ -2252,18 +2255,12 @@
           return `${lbl("Management decision")}
             ${input(t, "note", 'placeholder="Reason if you reject the quote (required for reject)"')}
             ${pair(btn("approve", t, "Approve quote", "success"), btn("reject", t, "Send back for revision", "danger"))}`;
-        case "pending_vendor_dispatch": {
-          const vd = choiceVal(t, "vendor");
-          let body = `${lbl("Next step")}${stepSelect(t, "vendor", "Has the machine left site for the vendor?", [
-            { value: "sent", label: "Yes — machine dispatched" },
-            { value: "not_sent", label: "Not yet — update status" }
-          ])}`;
-          if (vd === "sent" || vd === "not_sent") {
-            body += `<div class="space-y-2.5 mt-2.5">${input(t, "vdispatch", 'placeholder="Low-bed/trailer, date, odometer, damage notes"', "textarea")}
-              ${btn(vd === "sent" ? "vendor_sent" : "vendor_not_sent", t, "Save dispatch note", "primary")}</div>`;
-          }
-          return body;
-        }
+        case "pending_vendor_dispatch":
+          return `<div class="text-[13px] mb-2" style="color:var(--muted);">Confirm when the machine has left site for the vendor workshop.</div>
+            <div class="space-y-2.5">
+            ${input(t, "vdispatch", 'placeholder="Low-bed/trailer, date, odometer, damage notes"', "textarea")}
+            ${btn("vendor_sent", t, "Yes — machine dispatched", "primary")}
+            </div>`;
         case "vendor_repair_in_progress":
           return `<div class="text-[13px]" style="color:var(--muted);">When the machine returns from the vendor workshop, record condition and close the breakdown.</div>
             ${input(t, "vreceive", 'placeholder="Arrival date, transporter, test-run result"', "textarea")}

@@ -1505,6 +1505,7 @@
       choices: {},        // ticketId:field -> dropdown value (shows one action panel at a time)
       pendingUploads: {},
       pendingUploadLists: {},
+      sessionUploadIds: {}, // `${ticketId}:${kind}` -> file_id[] (green “attached” only for these)
       openMachine: {},   // machineId -> history expanded on the dashboard
       busy: {},          // ticketId (or "report") -> action key while a request is in flight
       acks: {},          // ticketId -> { message, index, played } success confirmation shown on/in place of the card
@@ -2070,15 +2071,23 @@
     const UPLOAD_NAME = { dispatch: "Dispatch document", bill: "Vendor invoice" };
     const MAX_ATTACH_PER_KIND = 5;
     const filesForKind = (t, kind) => (t.files || []).filter((f) => f.kind === kind);
-    /** Files uploaded in the current workflow step (older ones stay under Attachments only). */
-    const freshFilesForKind = (t, kind) => {
-      if (!t.stage_entered_at) return filesForKind(t, kind);
-      const since = new Date(t.stage_entered_at).getTime() - 3000;
-      return filesForKind(t, kind).filter((f) => new Date(f.uploaded_at).getTime() >= since);
+    const sessionUploadKey = (ticketId, kind) => `${ticketId}:${kind}`;
+    const trackSessionUpload = (ticketId, kind, fileId) => {
+      const k = sessionUploadKey(ticketId, kind);
+      const ids = state.sessionUploadIds[k] || [];
+      if (!ids.includes(fileId)) state.sessionUploadIds[k] = [...ids, fileId];
+    };
+    const clearSessionUploads = (ticketId, kind) => {
+      delete state.sessionUploadIds[sessionUploadKey(ticketId, kind)];
+    };
+    const sessionFreshFiles = (t, kind) => {
+      const ids = state.sessionUploadIds[sessionUploadKey(t.ticket_id, kind)] || [];
+      if (!ids.length) return [];
+      return filesForKind(t, kind).filter((f) => ids.includes(f.file_id));
     };
     const upload = (t, kind, label, defer = false) => {
       const attached = defer ? [] : filesForKind(t, kind);
-      const fresh = defer ? [] : freshFilesForKind(t, kind);
+      const fresh = defer ? [] : sessionFreshFiles(t, kind);
       const box = (boxLabel) => `<div class="upload-box">
         <div class="label mb-2">${boxLabel}</div>
         <input type="file" data-${defer ? "deferred-upload" : "upload"}="${t.ticket_id}:${kind}" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
@@ -2645,7 +2654,9 @@
           const details = field(id, "dispatchnote"), eta = field(id, "eta");
           if (t && !(t.files || []).some((f) => f.kind === "dispatch")) return fail("Attach the dispatch document (challan or PO) first.");
           if (details.length < 2 || !eta) return fail("Enter what was dispatched and the expected arrival date.");
-          return act(put("dispatch", { dispatch_details: details, eta_date: eta }), "Dispatch recorded.", id);
+          const ok = await act(put("dispatch", { dispatch_details: details, eta_date: eta }), "Dispatch recorded.", id);
+          if (ok) clearSessionUploads(id, "dispatch");
+          return ok;
         }
         case "receive": {
           const grn = field(id, "grn");
@@ -2745,7 +2756,8 @@
       // The card locks and confirms the same way as any other action; the file then shows as attached.
       await act(async () => {
         try {
-          await postFile(id, kind, file);
+          const data = await postFile(id, kind, file);
+          if (data && data.file_id) trackSessionUpload(id, kind, data.file_id);
         } catch (e) {
           throw e instanceof ApiError ? e : new ApiError("Upload failed. Check your connection and try again.", 0);
         }
@@ -2756,6 +2768,10 @@
       if (!confirm("Remove this attachment?")) return;
       try {
         await apiRequest("DELETE", `/api/files/${fileId}`);
+        Object.keys(state.sessionUploadIds).forEach((k) => {
+          state.sessionUploadIds[k] = state.sessionUploadIds[k].filter((id) => id !== fileId);
+          if (!state.sessionUploadIds[k].length) delete state.sessionUploadIds[k];
+        });
         await refreshFromServer();
       } catch (e) {
         // File list refreshes on next open; no global toast.

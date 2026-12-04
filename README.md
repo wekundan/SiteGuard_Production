@@ -91,7 +91,7 @@ default 330 = IST) when one is entered. Alerts (WhatsApp/email) are not built ye
 on the old layout and says so in the logs (Render then shows a failed GitHub deployment for `siteguard-breakdown-tracker`).
 
 **After pulling workflow changes:** restart or redeploy once so PostgreSQL picks up new `ticket_status` values such as
-Legacy `pending_quotation` tickets are moved to `quotation_requested` on startup.
+Outside repairs: `quotation_requested` (log RFQ remarks) → `pending_quotation` (attach quote and send to management).
 
 Notes:
 - Free Render service sleeps after ~15 min idle (first load ~30s). Optional: ping it every 5 min with UptimeRobot.

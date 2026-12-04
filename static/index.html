@@ -1452,8 +1452,8 @@
       pending_dispatch: { label: "Awaiting central store", tone: "t-violet" },
       pending_local_purchase: { label: "Buy parts at site", tone: "t-amber" },
       in_transit: { label: "Parts on the way", tone: "t-indigo" },
-      quotation_requested: { label: "Vendor quote requested", tone: "t-amber" },
-      pending_quotation: { label: "Vendor quote requested", tone: "t-amber" },
+      quotation_requested: { label: "Awaiting vendor quotes", tone: "t-amber" },
+      pending_quotation: { label: "Submit quote to management", tone: "t-sky" },
       pending_approval: { label: "Awaiting management OK", tone: "t-violet" },
       pending_vendor_dispatch: { label: "Send machine to vendor", tone: "t-amber" },
       vendor_repair_in_progress: { label: "At vendor workshop", tone: "t-blue" },
@@ -1464,7 +1464,7 @@
     const STAGE_ORDER = Object.keys(STATUS).filter((s) => s !== "closed");
 
     const MECH_TASKS = [
-      "pending_inspection", "pending_parts_check", "pending_local_purchase", "quotation_requested",
+      "pending_inspection", "pending_parts_check", "pending_local_purchase", "quotation_requested", "pending_quotation",
       "pending_vendor_dispatch", "vendor_repair_in_progress", "repair_in_progress"
     ];
     // Legacy Neon/sql seeds used supervisor / head_office — map to current SOP roles.
@@ -1634,8 +1634,8 @@
         at: { pending_inspection: 1, pending_parts_check: 2, pending_dispatch: 2, pending_local_purchase: 2, in_transit: 2, repair_in_progress: 3, cleared: 4, closed: 5 }
       },
       outside: {
-        steps: ["Reported", "Inspection", "Vendor quote", "Management OK", "Off-site repair", "Machine ready", "Closed"],
-        at: { pending_inspection: 1, quotation_requested: 2, pending_quotation: 2, pending_approval: 3, pending_vendor_dispatch: 4, vendor_repair_in_progress: 4, cleared: 5, closed: 6 }
+        steps: ["Reported", "Inspection", "Ask vendors", "Submit quote", "Management OK", "Off-site repair", "Machine ready", "Closed"],
+        at: { pending_inspection: 1, quotation_requested: 2, pending_quotation: 3, pending_approval: 4, pending_vendor_dispatch: 5, vendor_repair_in_progress: 5, cleared: 6, closed: 7 }
       },
       unknown: {
         steps: ["Reported", "Inspection", "Repair", "Machine ready", "Closed"],
@@ -2127,7 +2127,7 @@
           return `<div class="status-ok">${fresh} new dispatch file(s) for this shipment — you can confirm below.</div>`;
         }
         if (total) {
-          return `<div class="status-warn">Older dispatch file(s) are on record — attach a replacement challan/PO below before confirming.</div>`;
+          return `<div class="status-warn">Attach a replacement challan/PO below before confirming.</div>`;
         }
         return `<div class="status-warn">Attach a replacement challan/PO before confirming dispatch.</div>`;
       }
@@ -2160,7 +2160,7 @@
       const r = effectiveRole(state.me.role);
       if (f.kind === "dispatch") return r === "central_store" && t.status === "pending_dispatch";
       if (f.kind === "quotation")
-        return (r === "mech_engineer" || r === "pm_incharge") && t.status === "quotation_requested";
+        return (r === "mech_engineer" || r === "pm_incharge") && t.status === "pending_quotation";
       if (f.kind === "quotation_request")
         return (r === "mech_engineer" || r === "pm_incharge") && t.status === "quotation_requested";
       return false;
@@ -2196,6 +2196,9 @@
       if (t.parts_issue_note) rows.push(`<div class="rounded-lg px-3 py-2 mt-1" style="background:#fdeef1; color:#9f1239;"><strong>Wrong or defective parts:</strong> ${esc(t.parts_issue_note)}</div>`);
       if (t.vendor_dispatch_note) row("Sent to vendor", esc(t.vendor_dispatch_note));
       if (t.vehicle_received_note) row("Machine back on site", esc(t.vehicle_received_note));
+      if (t.quotation_request_note) {
+        row("Vendor RFQ note", t.quotation_request_note.split("\n").map(esc).join("<br>"));
+      }
       if (t.vendor_name) row("Vendor quote", `${esc(t.vendor_name)} — <strong>${inr(t.quote_amount)}</strong>${t.quote_details ? ` <span style="color:var(--muted);">(${esc(t.quote_details)})</span>` : ""}`);
       const fileKindLabel = { quotation: "vendor quote", quotation_request: "quote request", dispatch: "dispatch doc", bill: "vendor invoice" };
       if (t.files && t.files.length) {
@@ -2218,6 +2221,16 @@
       if (t.root_cause) row("Root cause (closed)", esc(t.root_cause));
       if (t.invoice_number) row("Invoice number", esc(t.invoice_number));
       return rows.length ? `<div class="text-[13px] space-y-1 mt-3">${rows.join("")}</div>` : "";
+    }
+
+    function quotationRequestTask(t) {
+      return `<div class="text-[13px] mb-2" style="color:var(--muted);">Log that you have asked vendor(s) for a quote. You will submit it to management once you receive it.</div>
+        <div class="space-y-2.5">
+        ${lbl("Remarks")}
+        ${input(t, "qreqnote", 'placeholder="Which vendors were asked, what work/parts, when you expect the quote…"', "textarea")}
+        ${upload(t, "quotation_request", "Attach RFQ proof (PDF or photo, optional)")}
+        ${btn("quotation_request_continue", t, "Quotation asked — awaiting vendor quote", "primary")}
+        </div>`;
     }
 
     function vendorQuotationTask(t) {
@@ -2294,6 +2307,8 @@
             ${input(t, "grn", 'placeholder="GRN or store entry number (optional)"')}
             ${btn("receive", t, "Log receipt in site store", "success")}`;
         case "quotation_requested":
+          return quotationRequestTask(t);
+        case "pending_quotation":
           return vendorQuotationTask(t);
         case "pending_approval":
           return `${lbl("Management decision")}
@@ -2457,8 +2472,8 @@
       pending_dispatch: (t) => t.parts_issue_note ? "Central store is arranging replacement parts after a wrong delivery" : "Central store will dispatch or ask site to buy locally",
       pending_local_purchase: "Mechanical team is placing a local purchase order",
       in_transit: "Parts are travelling to site — site store will log GRN on arrival",
-      quotation_requested: "Get the vendor quote, then attach it and send to management",
-      pending_quotation: "Get the vendor quote, then attach it and send to management",
+      quotation_requested: "Ask vendor(s) for a quote and log remarks here",
+      pending_quotation: "Attach the quote and send it to management",
       pending_approval: "Management has not approved the vendor quote yet",
       pending_vendor_dispatch: "Quote approved — machine must be sent to the vendor",
       vendor_repair_in_progress: "Machine is off site at the vendor workshop",
@@ -2703,6 +2718,11 @@
           const t = state.tickets.find((x) => x.ticket_id === id) || {};
           return act(put("wrong-parts", { note, eta_date: eta || null }),
             t.parts_source === "central" ? "Reported. The request is back with the central store." : "Reported. The exchange goes to the site store.", id);
+        }
+        case "quotation_request_continue": {
+          const note = field(id, "qreqnote");
+          if (note.length < 3) return fail("Enter remarks (who you asked and what you are waiting for).");
+          return act(put("quotation-request/continue", { note }), "Logged. Submit the quote when it arrives.", id);
         }
         case "quotation": {
           const remarks = field(id, "qdetails");

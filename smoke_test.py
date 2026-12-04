@@ -184,6 +184,8 @@ with TestClient(main.app) as c:
     call("PUT", f"/api/tickets/{b}/receive", store, 200, "central supply: site store receives")
     call("PUT", f"/api/tickets/{b}/wrong-parts", mech, 200, "mech reports wrong parts, sent back", {"note": "Wrong bearing received, sent back to central store"})
     check(tickets()[b]["status"] == "pending_dispatch" and tickets()[b]["parts_issue_note"], "wrong parts return to central store")
+    call("PUT", f"/api/tickets/{b}/dispatch", central, 422, "replacement dispatch needs a new challan", {"dispatch_details": "Correct bearing dispatched", "eta_date": "2030-02-01"})
+    upload(b, central, "dispatch", PDF, 201, "central supply: replacement dispatch challan")
     call("PUT", f"/api/tickets/{b}/dispatch", central, 200, "central store sends the correct item", {"dispatch_details": "Correct bearing dispatched", "eta_date": "2030-02-01"})
     call("PUT", f"/api/tickets/{b}/receive", store, 200, "site store receives the correct item")
     call("PUT", f"/api/tickets/{b}/clear", mech, 200, "mech installs and clears")

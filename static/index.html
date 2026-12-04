@@ -2051,9 +2051,10 @@
         ? `<textarea data-draft="${t.ticket_id}:${f}" rows="2" ${attrs} class="field">${dv(t, f)}</textarea>`
         : `<input data-draft="${t.ticket_id}:${f}" value="${dv(t, f)}" ${attrs} class="field" />`;
     // The clicked button shows a spinner; the whole actions area is a disabled <fieldset> while saving.
-    const btn = (action, t, label, variant) => {
+    const btn = (action, t, label, variant, disabled = false) => {
       const loading = state.busy[t.ticket_id] === action;
-      return `<button type="button" data-action="${action}" data-ticket="${t.ticket_id}" class="btn btn-${variant}${loading ? " is-loading" : ""}"${loading ? ' aria-busy="true"' : ""}>${
+      const off = disabled && !loading;
+      return `<button type="button" data-action="${action}" data-ticket="${t.ticket_id}" class="btn btn-${variant}${loading ? " is-loading" : ""}"${loading ? ' aria-busy="true"' : ""}${off ? " disabled" : ""}>${
         loading ? '<span class="spin" aria-hidden="true"></span>Saving…' : label}</button>`;
     };
     const lbl = (text) => `<div class="label mb-1.5">${text}</div>`;
@@ -2111,10 +2112,27 @@
       }
       return parts.join("");
     };
+    const isReplacementDispatch = (t) => !!(t.parts_issue_note && t.parts_source === "central");
+    const canConfirmDispatch = (t) => {
+      const total = filesForKind(t, "dispatch").length;
+      if (!total) return false;
+      if (isReplacementDispatch(t)) return sessionFreshFiles(t, "dispatch").length > 0;
+      return true;
+    };
     const dispatchAttachStatus = (t) => {
-      const n = (t.files || []).filter((f) => f.kind === "dispatch").length;
-      return n
-        ? `<div class="status-ok">${n} dispatch file(s) attached — you can confirm dispatch below.</div>`
+      const total = filesForKind(t, "dispatch").length;
+      const fresh = sessionFreshFiles(t, "dispatch").length;
+      if (isReplacementDispatch(t)) {
+        if (fresh) {
+          return `<div class="status-ok">${fresh} new dispatch file(s) for this shipment — you can confirm below.</div>`;
+        }
+        if (total) {
+          return `<div class="status-warn">Older dispatch file(s) are on record — attach a replacement challan/PO below before confirming.</div>`;
+        }
+        return `<div class="status-warn">Attach a replacement challan/PO before confirming dispatch.</div>`;
+      }
+      return total
+        ? `<div class="status-ok">${total} dispatch file(s) attached — you can confirm dispatch below.</div>`
         : `<div class="status-warn">Attach a dispatch PDF or photo in the box below first.</div>`;
     };
     const quotationFilesOnTicket = (t) => (t.files || []).filter((f) => f.kind === "quotation");
@@ -2240,7 +2258,7 @@
           return body;
         }
         case "pending_dispatch": {
-          const replacement = !!(t.parts_issue_note && t.parts_source === "central");
+          const replacement = isReplacementDispatch(t);
           const central = replacement ? "dispatch" : choiceVal(t, "central");
           let body = replacement
             ? `<div class="text-[13px] mb-2" style="color:var(--muted);">Wrong parts were reported. Attach challan/PO for the replacement shipment and confirm dispatch.</div>`
@@ -2254,7 +2272,7 @@
               ${upload(t, "dispatch", replacement ? "Attach replacement challan / PO (PDF or photo, max 5 MB)" : "Attach challan / PO (PDF or photo, max 5 MB)")}
               ${input(t, "dispatchnote", 'placeholder="What was sent, transporter, LR/ challan number, etc."')}
               <div>${lbl("Expected on site by")}<input data-draft="${t.ticket_id}:eta" type="date" value="${dv(t, "eta") || daysFromNowDate(2)}" class="field" /></div>
-              ${btn("dispatch", t, "Confirm dispatch", "primary")}
+              ${btn("dispatch", t, "Confirm dispatch", "primary", !canConfirmDispatch(t))}
             </div>`;
           } else if (central === "local") {
             body += `<div class="space-y-2.5 mt-2.5">
@@ -2652,7 +2670,13 @@
         case "dispatch": {
           const t = state.tickets.find((x) => x.ticket_id === id);
           const details = field(id, "dispatchnote"), eta = field(id, "eta");
-          if (t && !(t.files || []).some((f) => f.kind === "dispatch")) return fail("Attach the dispatch document (challan or PO) first.");
+          if (t && !canConfirmDispatch(t)) {
+            return fail(
+              isReplacementDispatch(t)
+                ? "Attach a new replacement dispatch document (challan or PO) first."
+                : "Attach the dispatch document (challan or PO) first."
+            );
+          }
           if (details.length < 2 || !eta) return fail("Enter what was dispatched and the expected arrival date.");
           const ok = await act(put("dispatch", { dispatch_details: details, eta_date: eta }), "Dispatch recorded.", id);
           if (ok) clearSessionUploads(id, "dispatch");

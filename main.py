@@ -193,7 +193,7 @@ def sla_due_at(status_: TicketStatus, stage_entered_at: datetime, eta_date: Opti
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-insecure-secret-change-me").encode()
 TOKEN_TTL_SECONDS = 12 * 3600
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD") or "siteguard123"  # `or`: blank env var falls back too
-APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.12.11")
+APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.12.12")
 
 
 def hash_password(password: str) -> str:
@@ -1215,12 +1215,16 @@ def dispatch_spares(
     ticket = get_ticket(db, ticket_id)
     if ticket.status != S.PENDING_DISPATCH:
         raise HTTPException(status_code=409, detail="This ticket is not waiting on the central store.")
-    if (
-        REQUIRE_DISPATCH_DOCS
-        and ticket.status == S.PENDING_DISPATCH
-        and not db.query(TicketFile).filter(TicketFile.ticket_id == ticket_id, TicketFile.kind == "dispatch").count()
-    ):
+    dispatch_files = db.query(TicketFile).filter(TicketFile.ticket_id == ticket_id, TicketFile.kind == "dispatch")
+    if REQUIRE_DISPATCH_DOCS and ticket.status == S.PENDING_DISPATCH and not dispatch_files.count():
         raise HTTPException(status_code=422, detail="Attach the dispatch documents (PDF) before confirming dispatch.")
+    if ticket.parts_issue_note and ticket.parts_source == "central":
+        since = ticket.stage_entered_at
+        if not dispatch_files.filter(TicketFile.uploaded_at >= since).count():
+            raise HTTPException(
+                status_code=422,
+                detail="Attach a new replacement dispatch document before confirming this shipment.",
+            )
     if not ticket.requisition_by:
         raiser = _requisition_raiser_from_events(db, ticket.ticket_id)
         if raiser:

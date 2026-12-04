@@ -1621,7 +1621,7 @@
     }
 
     function ackHandoff(t) {
-      if (t.status === "closed") return "";
+      if (t.status === "closed") return "Breakdown closed — machine active again";
       const who = OWNER[t.status];
       return who ? `Handed to ${who}` : "";
     }
@@ -2122,11 +2122,30 @@
       return false;
     }
 
+    /** Short spares story for in-house cards (after inspection, before/during repair). */
+    function sparesPathText(t) {
+      if (t.repair_venue !== "in_house" || t.parts_issue_note) return "";
+      if (t.parts_source === "central") {
+        if (t.parts_received_note) return "From central store — received at site";
+        if (t.parts_required) return "Requested from central store";
+        return "";
+      }
+      if (t.parts_source === "local") {
+        if (t.parts_received_note) return "Bought locally — received at site";
+        return "Buying locally at site";
+      }
+      if (t.parts_required) return ""; // shown as Parts needed
+      if (["pending_parts_check", "pending_inspection"].includes(t.status)) return "";
+      return "Available at site store";
+    }
+
     function ticketDetails(t) {
       const rows = [];
       const row = (k, v) => rows.push(`<div class="flex gap-2"><span class="shrink-0" style="color:var(--muted); min-width:7rem;">${k}</span><span>${v}</span></div>`);
       if (t.issue_description) row("Problem found", esc(t.issue_description));
       if (t.repair_venue) row("Repair route", t.repair_venue === "in_house" ? "On site (in-house)" : "Off site (vendor)");
+      const spares = sparesPathText(t);
+      if (spares) row("Spares", esc(spares));
       if (t.parts_required) row("Parts needed", esc(t.parts_required));
       if (t.dispatch_details) row("Parts supply update", esc(t.dispatch_details));
       if (t.parts_received_note) row("Site store receipt", esc(t.parts_received_note));

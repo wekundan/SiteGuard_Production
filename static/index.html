@@ -2068,22 +2068,39 @@
       return `<select data-choice="${t.ticket_id}:${field}" class="field">${opts}</select>`;
     };
     const UPLOAD_NAME = { dispatch: "Dispatch document", bill: "Vendor invoice" };
+    const MAX_ATTACH_PER_KIND = 5;
+    const filesForKind = (t, kind) => (t.files || []).filter((f) => f.kind === kind);
+    /** Files uploaded in the current workflow step (older ones stay under Attachments only). */
+    const freshFilesForKind = (t, kind) => {
+      if (!t.stage_entered_at) return filesForKind(t, kind);
+      const since = new Date(t.stage_entered_at).getTime() - 3000;
+      return filesForKind(t, kind).filter((f) => new Date(f.uploaded_at).getTime() >= since);
+    };
     const upload = (t, kind, label, defer = false) => {
-      const attached = defer ? [] : (t.files || []).filter((f) => f.kind === kind);
-      if (attached.length) {
-        // Already done: show it as completed instead of a live input (remove it from the Files list to replace it).
-        return `<div class="upload-done"><span class="tick">✓</span><div class="min-w-0">
-          <div class="upload-done-title">${esc(UPLOAD_NAME[kind] || "File")} attached</div>
-          <div class="upload-done-filename text-sm truncate">${attached.map((f) => esc(f.filename)).join(", ")}</div></div></div>`;
-      }
-      return `<div class="upload-box">
-        <div class="label mb-2">${label}</div>
+      const attached = defer ? [] : filesForKind(t, kind);
+      const fresh = defer ? [] : freshFilesForKind(t, kind);
+      const box = (boxLabel) => `<div class="upload-box">
+        <div class="label mb-2">${boxLabel}</div>
         <input type="file" data-${defer ? "deferred-upload" : "upload"}="${t.ticket_id}:${kind}" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
           class="field upload-input" />
         ${defer && state.pendingUploads[`${t.ticket_id}:${kind}`]
           ? `<div class="pending-file-name">${esc(state.pendingUploads[`${t.ticket_id}:${kind}`].name)}</div>`
           : ""}
       </div>`;
+      if (defer) return box(label);
+      const parts = [];
+      if (fresh.length) {
+        parts.push(`<div class="upload-done"><span class="tick">✓</span><div class="min-w-0">
+          <div class="upload-done-title">${esc(UPLOAD_NAME[kind] || "File")} attached</div>
+          <div class="upload-done-filename text-sm truncate">${fresh.map((f) => esc(f.filename)).join(", ")}</div></div></div>`);
+      }
+      if (attached.length < MAX_ATTACH_PER_KIND) {
+        const addLabel = attached.length
+          ? (kind === "dispatch" ? "Attach another dispatch document" : "Attach another file")
+          : label;
+        parts.push(box(addLabel));
+      }
+      return parts.join("");
     };
     const dispatchAttachStatus = (t) => {
       const n = (t.files || []).filter((f) => f.kind === "dispatch").length;

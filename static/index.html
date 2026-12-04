@@ -1605,13 +1605,26 @@
       return `<span class="pill ${st.tone}${pop ? " pop" : ""}"><i></i>${st.label}</span>`;
     }
 
-    // Who picks the ticket up next, shown in the success confirmation.
+    // Who holds the ticket at each open step (not used once status is closed).
     const OWNER = {
       pending_inspection: "Mechanical Manager", pending_parts_check: "Mechanical Manager", pending_dispatch: "Central store",
       pending_local_purchase: "Mechanical Manager", in_transit: "Site store", quotation_requested: "Mechanical Manager", pending_quotation: "Mechanical Manager",
       pending_approval: "Management", pending_vendor_dispatch: "Mechanical Manager", vendor_repair_in_progress: "Mechanical Manager",
-      repair_in_progress: "Mechanical Manager", cleared: "P&M In-charge", closed: "Complete"
+      repair_in_progress: "Mechanical Manager", cleared: "P&M In-charge"
     };
+
+    function ackFollowUp(t) {
+      const step = (STATUS[t.status] || {}).label || t.status;
+      if (t.status === "closed") return step;
+      const who = OWNER[t.status];
+      return who ? `${step} — ${who}` : step;
+    }
+
+    function ackHandoff(t) {
+      if (t.status === "closed") return "";
+      const who = OWNER[t.status];
+      return who ? `Handed to ${who}` : "";
+    }
 
     // Progress bar per repair route: steps before the current one are done.
     const FLOW = {
@@ -2281,9 +2294,8 @@
       if (ack) ack.played = true;
       const busy = !!state.busy[t.ticket_id];
       const err = state.cardErrors[t.ticket_id];
-      const owner = OWNER[t.status] || "";
       const banner = ack
-        ? `<div class="ack" role="status" data-ack="${t.ticket_id}"><span class="tick">✓</span><div>${esc(ack.message)}<small>Now: ${esc((STATUS[t.status] || {}).label || t.status)} · with ${esc(owner)}</small></div></div>`
+        ? `<div class="ack" role="status" data-ack="${t.ticket_id}"><span class="tick">✓</span><div>${esc(ack.message)}<small>${esc(ackFollowUp(t))}</small></div></div>`
         : "";
       const errBanner = err ? `<div class="err" role="alert"><span>⚠</span><div>${esc(err)}</div></div>` : "";
       return `<div class="card p-5 ${t.is_overdue ? "overdue" : ""} ${play ? "flash" : ""}" data-card="${t.ticket_id}">
@@ -2306,7 +2318,7 @@
             <div class="min-w-0 flex-1">
               <div class="font-semibold">${esc(ack.message)}</div>
               <div class="text-xs mt-0.5" style="color:var(--muted);">${esc(m ? m.name : "Machine")}</div>
-              <div class="mt-2.5 flex flex-wrap items-center gap-2">${statusBadge(t, enter)}<span class="text-xs" style="color:#3f7a68;">Now with ${esc(OWNER[t.status] || "next team")}</span></div>
+              <div class="mt-2.5 flex flex-wrap items-center gap-2">${statusBadge(t, enter)}${ackHandoff(t) ? `<span class="text-xs" style="color:#3f7a68;">${esc(ackHandoff(t))}</span>` : ""}</div>
             </div>
             <button type="button" data-dismiss-ack="${id}" class="text-xs font-semibold shrink-0" style="color:var(--muted);">Dismiss</button>
           </div>
@@ -2404,7 +2416,7 @@
         <div class="label">Now</div>
         <div class="headline">${esc(headline)}</div>
         <div class="meta">
-          ${open ? `<span>With <strong style="color:var(--ink);">${esc(OWNER[t.status] || "next team")}</strong></span>
+          ${open ? `<span>With <strong style="color:var(--ink);">${esc(OWNER[t.status] || "—")}</strong></span>
             <span>Waiting here for ${liveAge(t.stage_entered_at)}</span>${slaBadge(t)}` : `<span>Total downtime ${liveDowntime(t)}</span>`}
           ${issues ? `<span style="color:#9f1239;font-weight:600;">${issues} issue${issues === 1 ? "" : "s"} so far</span>` : ""}
         </div>
@@ -2661,7 +2673,7 @@
           return act(put("vehicle-receive", { note }), "Vehicle received. Breakdown closed; machine is active.", id);
         }
         case "clear":
-          return act(put("clear", null), "Machine marked ready for work. Breakdown closed.", id);
+          return act(put("clear", null), "Machine ready — breakdown closed.", id);
       }
     }
 

@@ -2184,7 +2184,7 @@
         case "pending_dispatch": {
           const central = choiceVal(t, "central");
           let body = `${lbl("Next step")}${stepSelect(t, "central", "How will these parts reach site?", [
-            { value: "dispatch", label: "Dispatch from central store" },
+            { value: "dispatch", label: "Supply from central store" },
             { value: "local", label: "Ask mechanical team to buy locally" }
           ])}`;
           if (central === "dispatch") {
@@ -2390,7 +2390,7 @@
       pending_approval: "Management has not approved the vendor quote yet",
       pending_vendor_dispatch: "Quote approved — machine must be sent to the vendor",
       vendor_repair_in_progress: "Machine is off site at the vendor workshop",
-      repair_in_progress: "Workshop crew is repairing the machine on site",
+      repair_in_progress: "Waiting at Mechanical Manager",
       closed: "This breakdown is closed"
     };
 

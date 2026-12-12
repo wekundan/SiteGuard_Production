@@ -11,6 +11,10 @@ FastAPI + Postgres + single-page mobile web app that follows the plant breakdown
 A machine can be reported again once its previous breakdown is cleared, even if the register entry is still open.
 Every status change is recorded in `ticket_events` (who, when, from, to, note); the Board tab shows the history.
 
+## UI polish (no workflow change)
+Single typeface, calmer header, larger touch targets, keyboard focus rings, password show/hide, error toasts for downloads/attachments (these previously failed silently),
+clearer labels ("My tasks", "All breakdowns", "Overview", "Sign in/out"). Status keys and stages are unchanged; labels live in `STAGE_LABELS` (main.py) and `STATUS` (index.html).
+
 ## Task card feedback (UI build 3.4.0)
 - A step progress bar on each card shows where the breakdown is and what comes next.
 - While a save is running the card locks, the clicked button shows "Saving…", and repeat clicks are ignored.

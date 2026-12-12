@@ -190,7 +190,7 @@ def sla_due_at(status_: TicketStatus, stage_entered_at: datetime, eta_date: Opti
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-insecure-secret-change-me").encode()
 TOKEN_TTL_SECONDS = 12 * 3600
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD") or "siteguard123"  # `or`: blank env var falls back too
-APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.14.1")
+APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.14.2")
 
 
 def hash_password(password: str) -> str:
@@ -1023,7 +1023,17 @@ def task_statuses_for_role(role: UserRole) -> list[str]:
 
 
 def ticket_in_my_queue(me: User, ticket: Ticket) -> bool:
-    return ticket.status.value in task_statuses_for_role(me.role)
+    if ticket.status.value in task_statuses_for_role(me.role):
+        return True
+    # Mech / PM who raised the requisition can add a missed parts-request photo before dispatch.
+    if (
+        effective_role(me.role) in MECH
+        and ticket.status == S.PENDING_DISPATCH
+        and ticket.requisition_by == me.user_id
+        and not any(f.kind == "parts_request" for f in ticket.files)
+    ):
+        return True
+    return False
 
 
 BOARD_ROLES = (UserRole.MANAGEMENT, UserRole.PM_INCHARGE)
@@ -1100,9 +1110,15 @@ def move_ticket(
 
 
 def finish(db: Session, ticket: Ticket) -> TicketResponse:
+    tid = ticket.ticket_id
     db.commit()
-    db.refresh(ticket)
-    return TicketResponse.model_validate(ticket)
+    loaded = (
+        db.query(Ticket)
+        .options(selectinload(Ticket.files))
+        .filter(Ticket.ticket_id == tid)
+        .one()
+    )
+    return TicketResponse.model_validate(loaded)
 
 
 def close_cleared(db: Session, ticket: Ticket, actor: User) -> None:
@@ -1563,10 +1579,14 @@ def assert_may_manage_file_kind(user: User, ticket: Ticket, kind: FileKind) -> N
     elif kind == FileKind.PARTS_REQUEST:
         if effective_role(user.role) not in MECH:
             raise HTTPException(status_code=403, detail="Your role cannot do this action.")
-        if ticket.status != S.PENDING_PARTS_CHECK:
+        if ticket.status == S.PENDING_PARTS_CHECK:
+            pass
+        elif ticket.status == S.PENDING_DISPATCH and ticket.parts_required:
+            pass  # ponytail: backfill if the UI missed uploading before send
+        else:
             raise HTTPException(
                 status_code=409,
-                detail="Parts request photos can only be added while checking site store stock.",
+                detail="Parts request photos can be added while checking stock or before central store dispatches.",
             )
     elif kind == FileKind.DISPATCH:
         if effective_role(user.role) != UserRole.CENTRAL_STORE:

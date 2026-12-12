@@ -22,14 +22,9 @@ HEADERS = {
 }
 
 # Pexels first (construction / heavy equipment); Mixkit often 403 on build hosts.
-# Excavator / dump-truck pages only. File names are guesses: if these 404 at build time,
-# commit a verified MP4 to static/media/login-hero.mp4 instead (the script never deletes it).
-SOURCES = (
-    "https://videos.pexels.com/video-files/36298168/36298168-hd_1920_1080_30fps.mp4",
-    "https://videos.pexels.com/video-files/35649973/35649973-hd_1920_1080_50fps.mp4",
-    "https://videos.pexels.com/video-files/35650014/35650014-hd_1920_1080_50fps.mp4",
-    "https://videos.pexels.com/video-files/30331567/30331567-hd_1920_1080_30fps.mp4",
-)
+# No verified URLs yet: guessed Pexels file names all returned 404. Commit a real MP4 to
+# static/media/login-hero.mp4; this script then skips the download. Add URLs here only after curl confirms 200.
+SOURCES: tuple[str, ...] = ()
 
 
 def fetch(url: str) -> int:

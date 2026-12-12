@@ -3265,14 +3265,14 @@
       // Coming back to the app (phone unlock, tab switch) refreshes immediately instead of waiting for the next poll.
       document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pullFromServerIfIdle(); });
       window.addEventListener("online", pullFromServerIfIdle);
-      fetch("/api/public/config")
-        .then((r) => (r.ok ? r.json() : null))
-        .then((cfg) => {
-          if (!cfg?.demo_password) return;
-          const el = $("login-demo-hint");
-          el.textContent = `Demo login: ${cfg.demo_username || "ramesh"} / ${cfg.demo_password} (same password for all demo users)`;
-          el.classList.remove("hidden");
-        })
+      // fetch("/api/public/config")
+        //.then((r) => (r.ok ? r.json() : null))
+        //.then((cfg) => {
+          //if (!cfg?.demo_password) return;
+          //const el = $("login-demo-hint");
+          //el.textContent = `Demo login: ${cfg.demo_username || "ramesh"} / ${cfg.demo_password} (same password for all demo users)`;
+          //el.classList.remove("hidden");
+        // }) 
         .catch(() => {});
       if (localStorage.getItem(TOKEN_KEY)) startSession().catch(showLogin);
       else showLogin();

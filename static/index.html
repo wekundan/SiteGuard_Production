@@ -698,15 +698,6 @@
     .remark-composer-bar { display: flex; align-items: center; gap: .5rem; padding: .45rem .55rem; border-top: 1px solid var(--line); background: #faf9f7; }
     .remark-composer-bar input[type="file"] { flex: 1; min-width: 0; font-size: .75rem; font-weight: 500; }
     /* Attachment box (theme-aware). */
-    .parts-req-preview {
-      display: block;
-      max-height: 140px;
-      max-width: 100%;
-      border-radius: 8px;
-      border: 1px solid var(--line);
-      object-fit: contain;
-      background: #f4f2ee;
-    }
     .upload-box {
       border-radius: 12px;
       padding: 0.75rem;
@@ -2002,7 +1993,6 @@
       if (state.activeView === "board") renderBoard();
       if (state.activeView === "dashboard") renderDashboard();
       renderFleetStrip();
-      hydrateFilePreviews();
     }
 
     function renderFleetStrip() {
@@ -2207,18 +2197,15 @@
       if (t.parts_required) row("Parts needed", esc(t.parts_required));
       const partsReqFiles = (t.files || []).filter((f) => f.kind === "parts_request");
       if (partsReqFiles.length) {
-        const previews = partsReqFiles
-          .map((f) => {
-            const ct = f.content_type || "";
-            const img =
-              ct.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(f.filename)
-                ? `<img data-file-id="${f.file_id}" alt="Parts reference" class="parts-req-preview mt-1" />`
-                : "";
-            return `<div class="parts-req-file-block">
-              <button type="button" data-file="${f.file_id}" class="underline underline-offset-2" style="color:var(--navy);">${esc(f.filename)}</button>${img}</div>`;
-          })
-          .join("");
-        row("Parts request file", previews);
+        row(
+          "Parts request file",
+          partsReqFiles
+            .map(
+              (f) =>
+                `<button type="button" data-file="${f.file_id}" class="underline underline-offset-2" style="color:var(--navy);">${esc(f.filename)}</button>`
+            )
+            .join(", ")
+        );
       } else if (t.parts_required && t.status === "pending_dispatch" && effectiveRole(state.me?.role) === "central_store") {
         row("Parts request file", `<span style="color:var(--muted);">No photo or PDF was attached by workshop</span>`);
       }
@@ -2238,10 +2225,11 @@
         dispatch: "dispatch doc",
         bill: "vendor invoice",
       };
-      if (t.files && t.files.length) {
+      const otherFiles = (t.files || []).filter((f) => f.kind !== "parts_request");
+      if (otherFiles.length) {
         row(
           "Attachments",
-          t.files
+          otherFiles
             .map((f) => {
               const rm = canRemoveFile(t, f)
                 ? ` <button type="button" data-remove-file="${f.file_id}" class="text-xs font-semibold ml-1" style="color:#be123c;">Remove</button>`
@@ -2878,24 +2866,6 @@
         await refreshFromServer();
       } catch (e) {
         // File list refreshes on next open; no global toast.
-      }
-    }
-
-    const previewBlobUrls = new Set();
-
-    async function hydrateFilePreviews() {
-      const token = localStorage.getItem(TOKEN_KEY);
-      if (!token) return;
-      for (const img of document.querySelectorAll("img.parts-req-preview[data-file-id]:not([data-loaded])")) {
-        const fileId = img.getAttribute("data-file-id");
-        img.setAttribute("data-loaded", "1");
-        try {
-          const res = await fetch(`/api/files/${fileId}`, { headers: { Authorization: "Bearer " + token } });
-          if (!res.ok) continue;
-          const url = URL.createObjectURL(await res.blob());
-          previewBlobUrls.add(url);
-          img.src = url;
-        } catch (_) { /* preview optional */ }
       }
     }
 

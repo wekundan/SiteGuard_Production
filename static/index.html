@@ -3273,7 +3273,7 @@
           //el.textContent = `Demo login: ${cfg.demo_username || "ramesh"} / ${cfg.demo_password} (same password for all demo users)`;
           //el.classList.remove("hidden");
         // }) 
-        .catch(() => {});
+        // .catch(() => {});
       if (localStorage.getItem(TOKEN_KEY)) startSession().catch(showLogin);
       else showLogin();
     });

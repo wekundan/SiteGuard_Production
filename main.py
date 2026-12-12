@@ -138,13 +138,11 @@ ALLOWED_TRANSITIONS = {
     S.PENDING_PARTS_CHECK: {S.REPAIR_IN_PROGRESS, S.PENDING_DISPATCH},
     S.PENDING_DISPATCH: {S.IN_TRANSIT, S.PENDING_LOCAL_PURCHASE},  # supply it, or ask site to buy locally
     S.PENDING_LOCAL_PURCHASE: {S.IN_TRANSIT},  # mechanical team confirms the local order
-    S.IN_TRANSIT: {S.REPAIR_IN_PROGRESS},
+    S.IN_TRANSIT: {S.REPAIR_IN_PROGRESS, S.PENDING_DISPATCH, S.IN_TRANSIT},  # GRN OK, or wrong parts at receipt
     S.PENDING_APPROVAL: {S.PENDING_VENDOR_DISPATCH, S.QUOTATION_REQUESTED, S.PENDING_QUOTATION},  # approve / reject
     S.PENDING_VENDOR_DISPATCH: {S.VENDOR_REPAIR_IN_PROGRESS},
     S.VENDOR_REPAIR_IN_PROGRESS: {S.CLEARED},
-    # CLEARED = installed and ready; PENDING_DISPATCH / IN_TRANSIT = wrong or defective parts reported
-    # (back to central store, or exchange at site, depending on where the parts came from).
-    S.REPAIR_IN_PROGRESS: {S.CLEARED, S.PENDING_DISPATCH, S.IN_TRANSIT},
+    S.REPAIR_IN_PROGRESS: {S.CLEARED},
     S.CLEARED: {S.CLOSED},
     S.CLOSED: set(),
 }
@@ -192,7 +190,7 @@ def sla_due_at(status_: TicketStatus, stage_entered_at: datetime, eta_date: Opti
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-insecure-secret-change-me").encode()
 TOKEN_TTL_SECONDS = 12 * 3600
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD") or "siteguard123"  # `or`: blank env var falls back too
-APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.13.1")
+APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.14.0")
 
 
 def hash_password(password: str) -> str:
@@ -396,8 +394,8 @@ _EVENT_KINDS: dict[tuple[Optional[str], str], tuple[str, str, str]] = {
     ("pending_dispatch", "pending_local_purchase"): ("parts.local_purchase_requested", "parts", "pending"),
     ("pending_local_purchase", "in_transit"): ("parts.ordered_locally", "parts", "success"),
     ("in_transit", "repair_in_progress"): ("parts.received", "parts", "success"),
-    ("repair_in_progress", "pending_dispatch"): ("parts.wrong_returned", "parts", "problem"),
-    ("repair_in_progress", "in_transit"): ("parts.wrong_exchange", "parts", "problem"),
+    ("in_transit", "pending_dispatch"): ("parts.wrong_returned", "parts", "problem"),
+    ("in_transit", "in_transit"): ("parts.wrong_exchange", "parts", "problem"),
     ("repair_in_progress", "cleared"): ("repair.cleared", "repair", "success"),
     ("cleared", "closed"): ("record.closed", "close", "success"),
 }
@@ -429,6 +427,19 @@ U_STORE = "77777777-7777-4777-8777-777777777777"
 
 def _m(n: int) -> str:
     return f"10000000-0000-4000-8000-{n:012d}"
+
+
+def sync_demo_passwords_if_needed(db: Session) -> None:
+    """SQLite local DB: re-hash demo users when DEMO_PASSWORD no longer matches (e.g. after env change)."""
+    if not DATABASE_URL.startswith("sqlite"):
+        return
+    user = db.query(User).order_by(User.username).first()
+    if not user or verify_password(DEMO_PASSWORD, user.password_hash):
+        return
+    stored = hash_password(DEMO_PASSWORD)
+    for u in db.query(User).all():
+        u.password_hash = stored
+    db.commit()
 
 
 def seed_initial_data(db: Session) -> None:
@@ -727,6 +738,7 @@ async def lifespan(app: FastAPI):
     migrate_cleared_to_closed()
     with SessionLocal() as db:
         seed_initial_data(db)
+        sync_demo_passwords_if_needed(db)
     yield
 
 
@@ -784,7 +796,20 @@ class WrongPartsRequest(BaseModel):
 
 
 class ReceiveRequest(BaseModel):
-    note: Optional[str] = Field(default=None, max_length=200)  # store entry / GRN number
+    accepted: bool = True
+    note: Optional[str] = Field(default=None, max_length=1000)  # GRN when accepted; what's wrong when rejected
+    eta_date: Optional[date] = None  # expected exchange arrival (local purchase), when rejected at GRN
+
+    @model_validator(mode="after")
+    def receipt_rules(self) -> "ReceiveRequest":
+        text = (self.note or "").strip()
+        if not self.accepted:
+            if len(text) < 3:
+                raise ValueError("Describe what is wrong with the parts.")
+            self.note = text
+        elif text:
+            self.note = text
+        return self
 
 
 class QuotationRequestMessage(BaseModel):
@@ -1097,6 +1122,16 @@ def user_payload(u: User) -> dict:
 # ============================================================================
 
 
+@app.get("/api/public/config")
+def public_config() -> dict:
+    """Unauthenticated metadata for the login screen (demo password only on local SQLite)."""
+    out: dict = {"app_version": APP_UI_VERSION}
+    if DATABASE_URL.startswith("sqlite"):
+        out["demo_username"] = "ramesh"
+        out["demo_password"] = DEMO_PASSWORD
+    return out
+
+
 @app.post("/api/auth/login")
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict:
     user = db.query(User).filter(User.username == payload.username.strip().lower()).first()
@@ -1268,7 +1303,7 @@ def confirm_local_purchase(
     return finish(db, ticket)
 
 
-# SOP 6: site store confirms spares received at site
+# SOP 6: site store checks delivery at GRN — accept to workshop or send back / request exchange
 @app.put("/api/tickets/{ticket_id}/receive", response_model=TicketResponse)
 def receive_spares(
     ticket_id: str,
@@ -1279,17 +1314,35 @@ def receive_spares(
     ticket = get_ticket(db, ticket_id)
     if ticket.status != S.IN_TRANSIT:
         raise HTTPException(status_code=409, detail="This ticket is not awaiting spare receipt.")
-    entry = ((payload.note if payload else None) or "").strip()
-    receipt = entry or "Received at site"
+    body = payload or ReceiveRequest()
+    if not body.accepted:
+        if ticket.parts_source not in ("central", "local"):
+            raise HTTPException(
+                status_code=409,
+                detail="This delivery did not come from a central or local requisition.",
+            )
+        note = body.note.strip()
+        target = S.PENDING_DISPATCH if ticket.parts_source == "central" else S.IN_TRANSIT
+        move_ticket(
+            db,
+            ticket,
+            target,
+            actor,
+            note=note,
+            payload={"eta_date": body.eta_date.isoformat()} if body.eta_date and target == S.IN_TRANSIT else None,
+        )
+        ticket.parts_issue_note = note
+        ticket.eta_date = body.eta_date if target == S.IN_TRANSIT else None
+        ticket.parts_received_note = None
+        return finish(db, ticket)
+    receipt = body.note or "Received at site"
     move_ticket(db, ticket, S.REPAIR_IN_PROGRESS, actor, note=receipt)
     ticket.eta_date = None
-    ticket.parts_issue_note = None  # whatever was wrong has now been replaced
+    ticket.parts_issue_note = None
     ticket.parts_received_note = receipt
     return finish(db, ticket)
 
 
-# Mechanical team found the received parts wrong or defective.
-# Parts from central store go back to it; locally bought parts are exchanged, so site store receives again.
 @app.put("/api/tickets/{ticket_id}/wrong-parts", response_model=TicketResponse)
 def report_wrong_parts(
     ticket_id: str,
@@ -1297,21 +1350,11 @@ def report_wrong_parts(
     actor: User = Depends(require_roles(*MECH)),
     db: Session = Depends(get_db),
 ) -> TicketResponse:
-    ticket = get_ticket(db, ticket_id)
-    if ticket.status != S.REPAIR_IN_PROGRESS:
-        raise HTTPException(status_code=409, detail="Wrong parts can only be reported while the repair is in progress.")
-    if ticket.parts_source not in ("central", "local"):
-        raise HTTPException(status_code=409, detail="This repair used parts from the site store, not a requisition.")
-    note = payload.note.strip()
-    target = S.PENDING_DISPATCH if ticket.parts_source == "central" else S.IN_TRANSIT
-    move_ticket(
-        db, ticket, target, actor, note=note,
-        payload={"eta_date": payload.eta_date.isoformat()} if payload.eta_date and target == S.IN_TRANSIT else None,
+    """ponytail: retired — site store reports wrong parts at GRN via PUT /receive."""
+    raise HTTPException(
+        status_code=409,
+        detail="Wrong parts are reported by site store when logging GRN.",
     )
-    ticket.parts_issue_note = note
-    ticket.eta_date = payload.eta_date if target == S.IN_TRANSIT else None
-    ticket.parts_received_note = None
-    return finish(db, ticket)
 
 
 # SOP 7a: outside repair — optional notes while preparing the vendor quote (same stage as submission)
@@ -1488,6 +1531,7 @@ FILE_SIGNATURES = (
 class FileKind(str, Enum):
     QUOTATION = "quotation"
     QUOTATION_REQUEST = "quotation_request"  # optional proof when the vendor was asked (not the quote itself)
+    PARTS_REQUEST = "parts_request"  # optional photo/PDF when raising central store requisition
     DISPATCH = "dispatch"
     BILL = "bill"
 
@@ -1515,6 +1559,14 @@ def assert_may_manage_file_kind(user: User, ticket: Ticket, kind: FileKind) -> N
             raise HTTPException(
                 status_code=409,
                 detail="Support files can only be added while the vendor quote is being prepared.",
+            )
+    elif kind == FileKind.PARTS_REQUEST:
+        if effective_role(user.role) not in MECH:
+            raise HTTPException(status_code=403, detail="Your role cannot do this action.")
+        if ticket.status != S.PENDING_PARTS_CHECK:
+            raise HTTPException(
+                status_code=409,
+                detail="Parts request photos can only be added while checking site store stock.",
             )
     elif kind == FileKind.DISPATCH:
         if effective_role(user.role) != UserRole.CENTRAL_STORE:

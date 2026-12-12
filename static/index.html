@@ -1340,6 +1340,7 @@
             <input id="login-password" type="password" autocomplete="current-password" placeholder="Password" required class="field login-field" />
           </div>
           <div id="login-error" class="hidden text-sm font-medium" style="color:#fb7185;"></div>
+          <p id="login-demo-hint" class="hidden text-xs login-panel-meta text-center"></p>
           <button type="submit" class="btn btn-primary login-submit" style="padding:.8rem 1rem;">Log in</button>
         </form>
       </div>
@@ -2069,7 +2070,7 @@
         options.map((o) => `<option value="${esc(o.value)}"${cur === o.value ? " selected" : ""}>${esc(o.label)}</option>`).join("");
       return `<select data-choice="${t.ticket_id}:${field}" class="field">${opts}</select>`;
     };
-    const UPLOAD_NAME = { dispatch: "Dispatch document", bill: "Vendor invoice" };
+    const UPLOAD_NAME = { dispatch: "Dispatch document", bill: "Vendor invoice", parts_request: "Parts request photo" };
     const MAX_ATTACH_PER_KIND = 5;
     const filesForKind = (t, kind) => (t.files || []).filter((f) => f.kind === kind);
     const sessionUploadKey = (ticketId, kind) => `${ticketId}:${kind}`;
@@ -2153,6 +2154,8 @@
 
     const deferredQuotationUpload = (t, label) =>
       `${upload(t, "quotation", label, true)}${pendingUploadListHtml(t, "quotation")}`;
+    const deferredPartsRequestUpload = (t, label) =>
+      `${upload(t, "parts_request", label, true)}${pendingUploadListHtml(t, "parts_request")}`;
     const pair = (a, b) => `<div class="grid grid-cols-2 gap-2.5">${a}${b}</div>`;
 
     function canRemoveFile(t, f) {
@@ -2163,6 +2166,8 @@
         return (r === "mech_engineer" || r === "pm_incharge") && t.status === "pending_quotation";
       if (f.kind === "quotation_request")
         return (r === "mech_engineer" || r === "pm_incharge") && t.status === "quotation_requested";
+      if (f.kind === "parts_request")
+        return (r === "mech_engineer" || r === "pm_incharge") && t.status === "pending_parts_check";
       return false;
     }
 
@@ -2200,7 +2205,13 @@
         row("Vendor RFQ note", t.quotation_request_note.split("\n").map(esc).join("<br>"));
       }
       if (t.vendor_name) row("Vendor quote", `${esc(t.vendor_name)} — <strong>${inr(t.quote_amount)}</strong>${t.quote_details ? ` <span style="color:var(--muted);">(${esc(t.quote_details)})</span>` : ""}`);
-      const fileKindLabel = { quotation: "vendor quote", quotation_request: "quote request", dispatch: "dispatch doc", bill: "vendor invoice" };
+      const fileKindLabel = {
+        quotation: "vendor quote",
+        quotation_request: "quote request",
+        parts_request: "parts request",
+        dispatch: "dispatch doc",
+        bill: "vendor invoice",
+      };
       if (t.files && t.files.length) {
         row(
           "Attachments",
@@ -2264,6 +2275,7 @@
           ])}`;
           if (stock === "missing") {
             body += `<div class="space-y-2.5 mt-2.5">${input(t, "parts", 'placeholder="Part numbers, quantities, and machine model if needed"', "textarea")}
+              ${deferredPartsRequestUpload(t, "Optional: attach photo or PDF (part label, site stock photo)")}
               ${btn("parts_missing", t, "Send parts request", "primary")}</div>`;
           } else if (stock === "available") {
             body += `<div class="mt-2.5">${btn("parts_available", t, "Start repair with site stock", "success")}</div>`;
@@ -2300,12 +2312,34 @@
             ${input(t, "localorder", 'placeholder="Vendor or shop, PO/bill number, what was ordered"', "textarea")}
             <div>${lbl("Expected on site by")}<input data-draft="${t.ticket_id}:eta" type="date" value="${dv(t, "eta") || daysFromNowDate(2)}" class="field" /></div>
             ${btn("local_ordered", t, "Parts ordered — notify site store", "primary")}`;
-        case "in_transit":
-          return `<div class="text-[13px]" style="color:var(--muted);">${t.parts_source === "local"
-            ? "Parts bought locally are on the way. Log the GRN when they arrive in the site store."
-            : "Central store dispatched these parts. Log the GRN when they arrive in the site store."}</div>
-            ${input(t, "grn", 'placeholder="GRN or store entry number (optional)"')}
-            ${btn("receive", t, "Log receipt in site store", "success")}`;
+        case "in_transit": {
+          const qc = choiceVal(t, "grnqc");
+          const intro = t.parts_source === "local"
+            ? "Parts bought locally have arrived. Check them against the order before you log GRN."
+            : "Central store shipment has arrived. Check parts against the requisition before you log GRN.";
+          let body = `<div class="text-[13px] mb-2" style="color:var(--muted);">${intro}</div>
+            ${lbl("GRN check")}
+            ${stepSelect(t, "grnqc", "After physical check against the request…", [
+            { value: "ok", label: "Correct — log GRN and release to workshop" },
+            { value: "wrong", label: "Wrong or defective — do not issue to workshop" }
+          ])}`;
+          if (qc === "ok") {
+            body += `<div class="space-y-2.5 mt-2.5">
+              ${input(t, "grn", 'placeholder="GRN or store entry number (optional)"')}
+              ${btn("receive", t, "Log receipt in site store", "success")}
+            </div>`;
+          } else if (qc === "wrong") {
+            const backLabel = t.parts_source === "central"
+              ? "Send back to central store"
+              : "Request exchange — awaiting replacement";
+            body += `<div class="space-y-2.5 mt-2.5">
+              ${input(t, "grnreject", 'placeholder="What is wrong (part number, defect, mismatch with request)"', "textarea")}
+              ${t.parts_source === "local" ? `<div>${lbl("Replacement expected on site by (optional)")}<input data-draft="${t.ticket_id}:grneta" type="date" value="${dv(t, "grneta")}" class="field" /></div>` : ""}
+              ${btn("receive_reject", t, backLabel, "danger")}
+            </div>`;
+          }
+          return body;
+        }
         case "quotation_requested":
           return quotationRequestTask(t);
         case "pending_quotation":
@@ -2324,27 +2358,8 @@
           return `<div class="text-[13px]" style="color:var(--muted);">When the machine returns from the vendor workshop, record condition and close the breakdown.</div>
             ${input(t, "vreceive", 'placeholder="Arrival date, transporter, test-run result"', "textarea")}
             ${btn("vehicle_receive", t, "Machine back — close breakdown", "success")}`;
-        case "repair_in_progress": {
-          const viaReq = t.parts_source === "central" || t.parts_source === "local";
-          const repair = choiceVal(t, "repair");
-          if (!viaReq) {
-            return `${btn("clear", t, "Machine repaired — mark ready", "success")}`;
-          }
-          let body = `${lbl("Next step")}${stepSelect(t, "repair", "After fitting the parts…", [
-            { value: "clear", label: "Work finished — machine ready for work" },
-            { value: "wrong", label: "Parts are wrong or defective" }
-          ])}`;
-          if (repair === "clear") {
-            body += `<div class="mt-2.5">${btn("clear", t, "Confirm machine ready", "success")}</div>`;
-          } else if (repair === "wrong") {
-            body += `<div class="space-y-2.5 mt-2.5">
-              ${input(t, "wrongnote", 'placeholder="What is wrong; whether parts were returned or exchange requested"', "textarea")}
-              ${t.parts_source === "local" ? `<div>${lbl("Replacement expected on site by (optional)")}<input data-draft="${t.ticket_id}:wrongeta" type="date" value="${dv(t, "wrongeta")}" class="field" /></div>` : ""}
-              ${btn("wrong_parts", t, "Report wrong parts", "danger")}
-            </div>`;
-          }
-          return body;
-        }
+        case "repair_in_progress":
+          return `${btn("clear", t, "Machine repaired — mark ready", "success")}`;
         default:
           return "";
       }
@@ -2445,8 +2460,8 @@
       "parts.local_purchase_requested": { title: "Central Store Asked for Local Purchase", label: "Remark" },
       "parts.ordered_locally": { title: "Parts Ordered Locally", label: "Order details" },
       "parts.received": { title: "Parts Received at Site", label: "Store entry" },
-      "parts.wrong_returned": { title: "Wrong Parts Found — Sent Back", label: "What was wrong" },
-      "parts.wrong_exchange": { title: "Wrong Parts Found — Exchange Requested", label: "What was wrong" },
+      "parts.wrong_returned": { title: "Wrong at GRN — Sent Back to Central", label: "What was wrong" },
+      "parts.wrong_exchange": { title: "Wrong at GRN — Exchange Requested", label: "What was wrong" },
       "repair.cleared": { title: "Parts Installed — Breakdown Cleared", label: "Note" },
       "record.closed": { title: "Report Closed — Root Cause Logged", label: "Root cause" }
     };
@@ -2471,7 +2486,7 @@
       pending_parts_check: "Checking whether the site store has the needed spares",
       pending_dispatch: (t) => t.parts_issue_note ? "Central store is arranging replacement parts after a wrong delivery" : "Central store will dispatch or ask site to buy locally",
       pending_local_purchase: "Mechanical team is placing a local purchase order",
-      in_transit: "Parts are travelling to site — site store will log GRN on arrival",
+      in_transit: "Parts are travelling to site — site store will QC and log GRN on arrival",
       quotation_requested: "Ask vendor(s) for a quote and log remarks here",
       pending_quotation: "Attach the quote and send it to management",
       pending_approval: "Management has not approved the vendor quote yet",
@@ -2680,7 +2695,12 @@
         case "parts_missing": {
           const parts = field(id, "parts");
           if (!parts) return fail("List the parts needed from the central store.");
-          return act(put("parts-check", { available: false, parts_required: parts }), "Parts request sent to central store.", id);
+          const pending = state.pendingUploadLists[`${id}:parts_request`] || [];
+          return act(async () => {
+            for (const f of pending) await postFile(id, "parts_request", f);
+            delete state.pendingUploadLists[`${id}:parts_request`];
+            return apiRequest("PUT", `/api/tickets/${id}/parts-check`, { available: false, parts_required: parts });
+          }, "Parts request sent to central store.", id);
         }
         case "dispatch": {
           const t = state.tickets.find((x) => x.ticket_id === id);
@@ -2699,7 +2719,17 @@
         }
         case "receive": {
           const grn = field(id, "grn");
-          return act(put("receive", grn ? { note: grn } : null), "GRN logged. Workshop can continue repair.", id);
+          return act(put("receive", { accepted: true, note: grn || null }), "GRN logged. Workshop can continue repair.", id);
+        }
+        case "receive_reject": {
+          const note = field(id, "grnreject"), eta = field(id, "grneta");
+          if (note.length < 3) return fail("Describe what is wrong with the delivery.");
+          const t = state.tickets.find((x) => x.ticket_id === id) || {};
+          const payload = { accepted: false, note, eta_date: eta || null };
+          const msg = t.parts_source === "central"
+            ? "Reported. Central store will arrange corrected parts."
+            : "Reported. Awaiting replacement delivery.";
+          return act(put("receive", payload), msg, id);
         }
         case "request_local_purchase": {
           const note = field(id, "localreq");
@@ -2711,13 +2741,6 @@
           if (note.length < 3) return fail("Enter remarks about the order.");
           if (!eta) return fail("Choose the date the parts will reach site.");
           return act(put("local-purchase", { note, eta_date: eta }), "Order recorded. Site store will receive the parts.", id);
-        }
-        case "wrong_parts": {
-          const note = field(id, "wrongnote"), eta = field(id, "wrongeta");
-          if (note.length < 3) return fail("Describe what is wrong with the parts.");
-          const t = state.tickets.find((x) => x.ticket_id === id) || {};
-          return act(put("wrong-parts", { note, eta_date: eta || null }),
-            t.parts_source === "central" ? "Reported. The request is back with the central store." : "Reported. The exchange goes to the site store.", id);
         }
         case "quotation_request_continue": {
           const note = field(id, "qreqnote");
@@ -3067,6 +3090,15 @@
       // Coming back to the app (phone unlock, tab switch) refreshes immediately instead of waiting for the next poll.
       document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pullFromServerIfIdle(); });
       window.addEventListener("online", pullFromServerIfIdle);
+      fetch("/api/public/config")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((cfg) => {
+          if (!cfg?.demo_password) return;
+          const el = $("login-demo-hint");
+          el.textContent = `Demo: ${cfg.demo_username || "ramesh"} / ${cfg.demo_password} (all demo users share this password)`;
+          el.classList.remove("hidden");
+        })
+        .catch(() => {});
       if (localStorage.getItem(TOKEN_KEY)) startSession().catch(showLogin);
       else showLogin();
     });

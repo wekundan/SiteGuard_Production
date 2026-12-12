@@ -103,7 +103,11 @@ with TestClient(main.app) as c:
     call("PUT", f"/api/tickets/{t1}/inspect", mech, 200, "mechanical engineer inspects (in-house)", inspect)
     call("PUT", f"/api/tickets/{t1}/inspect", pm, 409, "cannot inspect twice", inspect)
     call("PUT", f"/api/tickets/{t1}/parts-check", mech, 422, "requisition needs parts list", {"available": False})
+    pfile = upload(t1, mech, "parts_request", PDF, 201, "optional parts request attachment")
+    upload(t1, central, "parts_request", PDF, 403, "central store cannot attach parts request file")
     call("PUT", f"/api/tickets/{t1}/parts-check", mech, 200, "parts missing -> requisition", {"available": False, "parts_required": "Hose 1in x2"})
+    upload(t1, mech, "parts_request", PDF, 409, "parts request file only while checking stock")
+    check(any(f["kind"] == "parts_request" for f in tickets()[t1]["files"]), "parts request file stays on ticket for central store")
     call("PUT", f"/api/tickets/{t1}/dispatch", mech, 403, "mechanical cannot dispatch", {"dispatch_details": "x", "eta_date": "2030-01-01"})
     call("PUT", f"/api/tickets/{t1}/dispatch", central, 422, "dispatch needs uploaded documents", {"dispatch_details": "Truck MH12-1234", "eta_date": "2030-01-01"})
     dfile = upload(t1, central, "dispatch", PDF, 201, "central store attaches dispatch challan")
@@ -152,7 +156,7 @@ with TestClient(main.app) as c:
 
     # A: central store asks the site to purchase; a wrong part is exchanged through the site store
     a = requisition(M_IN, "local purchase")
-    call("PUT", f"/api/tickets/{a}/wrong-parts", mech, 409, "wrong parts only once repair has started", {"note": "wrong size"})
+    call("PUT", f"/api/tickets/{a}/wrong-parts", mech, 409, "wrong parts only at site store GRN", {"note": "wrong size"})
     call("PUT", f"/api/tickets/{a}/local-purchase", mech, 409, "cannot order locally before central store asks", {"note": "ordered", "eta_date": "2030-01-01"})
     call("PUT", f"/api/tickets/{a}/request-local-purchase", mech, 403, "mech cannot ask for a local purchase", {"note": "buy at site"})
     call("PUT", f"/api/tickets/{a}/request-local-purchase", central, 422, "local purchase request needs a remark", {"note": ""})
@@ -164,25 +168,37 @@ with TestClient(main.app) as c:
     call("PUT", f"/api/tickets/{a}/local-purchase", central, 403, "central store cannot confirm the local order", {"note": "ordered", "eta_date": "2030-01-01"})
     call("PUT", f"/api/tickets/{a}/local-purchase", mech, 200, "mech confirms parts ordered locally", {"note": "Ordered from Patel Hydraulics", "eta_date": "2030-01-01"})
     check(tickets()[a]["status"] == "in_transit" and tickets()[a]["dispatch_details"].startswith("Ordered locally"), "site store now expects the local parts")
-    call("PUT", f"/api/tickets/{a}/receive", store, 200, "site store receives and makes the entry", {"note": "Entry GRN-501"})
+    call("PUT", f"/api/tickets/{a}/receive", store, 422, "reject at GRN needs a proper remark", {"accepted": False, "note": "no"})
+    call(
+        "PUT",
+        f"/api/tickets/{a}/receive",
+        store,
+        200,
+        "site store rejects wrong part at GRN, exchange requested",
+        {"accepted": False, "note": "Seal kit is for another model, exchange requested", "eta_date": "2030-01-02"},
+    )
+    check(tickets()[a]["status"] == "in_transit" and tickets()[a]["parts_issue_note"], "local exchange stays with site store")
+    call("PUT", f"/api/tickets/{a}/receive", store, 200, "site store accepts exchanged part", {"accepted": True, "note": "Entry GRN-501"})
     check(tickets()[a]["parts_received_note"] == "Entry GRN-501", "GRN stored for board display")
-    call("PUT", f"/api/tickets/{a}/wrong-parts", site, 403, "site office cannot report wrong parts", {"note": "wrong size"})
-    call("PUT", f"/api/tickets/{a}/wrong-parts", mech, 422, "wrong parts needs a proper remark", {"note": "no"})
-    call("PUT", f"/api/tickets/{a}/wrong-parts", mech, 200, "mech reports wrong part, exchange asked", {"note": "Seal kit is for another model, exchange requested", "eta_date": "2030-01-02"})
-    check(tickets()[a]["status"] == "in_transit" and tickets()[a]["parts_issue_note"], "local exchange goes back to site store")
-    call("PUT", f"/api/tickets/{a}/receive", store, 200, "site store receives the exchanged part")
     check(tickets()[a]["status"] == "repair_in_progress" and tickets()[a]["parts_issue_note"] is None, "issue note cleared once replaced")
+    call("PUT", f"/api/tickets/{a}/wrong-parts", mech, 409, "mech cannot report wrong parts at workshop", {"note": "wrong size"})
     call("PUT", f"/api/tickets/{a}/clear", mech, 200, "mech installs and clears")
     check(stages(a) == ["pending_inspection", "pending_parts_check", "pending_dispatch", "pending_local_purchase", "in_transit",
-                        "repair_in_progress", "in_transit", "repair_in_progress", "cleared"], "event log shows the local purchase and exchange")
+                        "in_transit", "repair_in_progress", "cleared"], "event log shows local purchase and GRN exchange")
 
     # B: central store supplies; wrong part goes back to central store, then corrected
     b = requisition(M_ROLLER, "central supply")
     upload(b, central, "dispatch", PDF, 201, "central supply: dispatch challan")
     call("PUT", f"/api/tickets/{b}/dispatch", central, 200, "central supply: dispatched", {"dispatch_details": "Dispatched from central store", "eta_date": "2030-01-01"})
     check(tickets()[b]["parts_source"] == "central", "parts source recorded as central")
-    call("PUT", f"/api/tickets/{b}/receive", store, 200, "central supply: site store receives")
-    call("PUT", f"/api/tickets/{b}/wrong-parts", mech, 200, "mech reports wrong parts, sent back", {"note": "Wrong bearing received, sent back to central store"})
+    call(
+        "PUT",
+        f"/api/tickets/{b}/receive",
+        store,
+        200,
+        "central supply: site store rejects wrong parts at GRN",
+        {"accepted": False, "note": "Wrong bearing received, sent back to central store"},
+    )
     check(tickets()[b]["status"] == "pending_dispatch" and tickets()[b]["parts_issue_note"], "wrong parts return to central store")
     call("PUT", f"/api/tickets/{b}/dispatch", central, 422, "replacement dispatch needs a new challan", {"dispatch_details": "Correct bearing dispatched", "eta_date": "2030-02-01"})
     upload(b, central, "dispatch", PDF, 201, "central supply: replacement dispatch challan")

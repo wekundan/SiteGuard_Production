@@ -18,7 +18,7 @@
   <title>SiteGuard — Breakdown Tracker</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=IBM+Plex+Mono:wght@500;600&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <style>
     :root {
@@ -1250,6 +1250,125 @@
     html.reduce-motion .login-canvas { display: none; }
     html.reduce-motion .login-field-wrap:focus-within { transform: none; }
     html.reduce-motion .login-submit:hover { transform: none; }
+
+    /* =====================================================================
+       Polish layer: one typeface, calmer chrome, larger touch targets,
+       consistent focus states. Overrides only; workflow untouched.
+       ===================================================================== */
+    :root { --radius: 14px; }
+    body { font-size: 15px; line-height: 1.5; }
+    .serif, .industrial {
+      font-family: 'DM Sans', system-ui, sans-serif;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      text-transform: none;
+    }
+    .label {
+      font-family: 'DM Sans', system-ui, sans-serif;
+      font-size: .72rem;
+      font-weight: 600;
+      letter-spacing: .04em;
+      text-transform: none;
+      color: var(--muted);
+    }
+    .mh-head > .mh-num, .login-hero-eyebrow, .brand-tagline {
+      font-family: 'DM Sans', system-ui, sans-serif;
+    }
+    .brand-name { font-size: 1.2rem; letter-spacing: -0.02em; }
+    .brand-tagline { text-transform: none; letter-spacing: .01em; font-size: .72rem; font-weight: 500; }
+    .login-hero-eyebrow { letter-spacing: .08em; }
+    .fleet-live { letter-spacing: .06em; font-size: .7rem; }
+    .fleet-stat-lbl { text-transform: none; letter-spacing: 0; font-size: .7rem; }
+
+    .card { border-radius: var(--radius); }
+    .field { border-radius: 10px; min-height: 2.75rem; font-size: 16px; /* 16px stops iOS zoom-on-focus */ }
+    textarea.field { min-height: 4.5rem; line-height: 1.45; resize: vertical; }
+    select.field { cursor: pointer; }
+    .btn { min-height: 2.9rem; border-radius: 10px; font-size: .9rem; }
+    .btn-sm { min-height: 2.5rem; font-size: .8rem; }
+    .btn-alert { box-shadow: 0 6px 16px -8px rgba(190, 18, 60, .6); }
+    .btn:disabled { opacity: .55; }
+    .btn-primary:disabled, .btn-success:disabled { background: #9aa5b1; color: #fff; }
+    html.theme-dark body.signed-in .btn:disabled { background: rgba(255,255,255,.08); color: #7d8799; }
+
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .field:focus-visible { outline: none; }
+    .tab:focus-visible { outline-offset: -2px; }
+
+    .app-header { border-bottom-width: 1px; background-color: #0c1018; }
+    html.theme-light .app-header { background-color: #fff; }
+    .app-header::after, .app-header::before, .header-rail, .header-photo { display: none; }
+    .header-inner { min-height: 3.5rem; }
+    .btn-ghost { min-height: 2.35rem; }
+    html.theme-dark body.signed-in .app-header { border-bottom-color: rgba(255, 255, 255, .1); }
+    .login-road-band.login-hero-road { display: none !important; }
+    @media (max-width: 520px) {
+      .brand-tagline, #user-label { display: none; }
+      .brand-lockup { flex: 0 0 auto; }
+      .header-inner { flex-wrap: wrap; }
+      .header-actions { margin-left: auto; gap: .35rem; }
+      #user-bar { gap: .35rem; }
+      .btn-ghost { padding: .35rem .6rem; }
+      #stage-table td, .dashboard-table-head th { padding-left: .6rem !important; padding-right: .6rem !important; }
+    }
+
+    body.signed-in #nav-tabs { overflow-x: auto; scrollbar-width: none; }
+    body.signed-in #nav-tabs::-webkit-scrollbar { display: none; }
+    body.signed-in .tab { min-height: 2.75rem; font-size: .85rem; flex: 1 0 auto; padding-left: .9rem; padding-right: .9rem; }
+
+    @media (max-width: 640px) {
+      .fleet-strip { position: static; }
+      .fleet-strip-inner { padding-top: .5rem; padding-bottom: .5rem; }
+      .fleet-stats { justify-content: stretch; display: grid; grid-template-columns: repeat(2, 1fr); width: 100%; }
+      .fleet-stat { min-width: 0; }
+      #main-wrapper { padding-top: 1rem; padding-bottom: 2rem; }
+      .card.p-5, .card.p-6 { padding: 1rem; }
+    }
+
+    .pill { font-size: .72rem; padding: .25rem .65rem; }
+    .progress i { height: 6px; }
+    .progress-cap { font-size: .75rem; }
+    @media (max-width: 420px) {
+      .card .flex.gap-2 > span[style*="min-width:7rem"] { min-width: 6rem !important; }
+    }
+
+    .link-btn {
+      background: none; border: 0; padding: .5rem .25rem; min-height: 2.25rem; cursor: pointer;
+      font-size: .8rem; font-weight: 600; color: var(--accent-dark); text-decoration: underline; text-underline-offset: 3px;
+    }
+    html.theme-dark body.signed-in .link-btn { color: var(--fleet-cyan); }
+    .tl-more, .tl-phase, [data-pending-key], [data-remove-file], [data-dismiss-ack] { min-height: 2rem; }
+    .chk { cursor: pointer; min-height: 2.5rem; }
+    .chk input { width: 1.1rem; height: 1.1rem; accent-color: var(--accent); }
+
+    .login-field-wrap { position: relative; }
+    .pw-toggle {
+      position: absolute; right: .35rem; top: 50%; transform: translateY(-50%);
+      padding: .4rem .65rem; border: 0; border-radius: 8px; background: transparent; cursor: pointer;
+      font-size: .78rem; font-weight: 600; color: #9fb0c2;
+    }
+    .pw-toggle:hover { color: #22d3ee; }
+    html.theme-light .pw-toggle { color: #475569; }
+
+    #toast {
+      position: fixed; left: 50%; bottom: 1.25rem; z-index: 60; max-width: min(92vw, 28rem);
+      transform: translate(-50%, 1rem); opacity: 0; pointer-events: none;
+      padding: .75rem 1rem; border-radius: 12px; background: #9f1239; color: #fff;
+      font-size: .875rem; font-weight: 600; box-shadow: 0 16px 40px -12px rgba(0, 0, 0, .5);
+      transition: opacity .2s, transform .2s;
+    }
+    #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    html.theme-light .kpi-tile .kpi-value { filter: brightness(.68) saturate(1.25); }
+    .kpi-tile .kpi-value { font-size: 1.75rem; }
+
+    @media (max-width: 767px) {
+      .login-hero { min-height: 15rem; }
+      .login-hero-inner { padding: 1.5rem 1.25rem; }
+      .login-hero-points { display: none; }
+      .login-hero-title { font-size: 1.6rem; }
+    }
+    @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
@@ -1265,14 +1384,14 @@
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16v2H4z"/><path d="M7 17V9l5-3 5 3v8"/><path d="M9.5 12h5"/><path d="M3 8h4l1.5-3h7L17 8"/></svg></span>
         <div class="min-w-0">
           <span class="serif brand-name">SiteGuard</span>
-          <span class="brand-tagline">AI fleet monitoring · Breakdown command</span>
+          <span class="brand-tagline">Equipment breakdown tracker</span>
         </div>
       </div>
       <div class="header-actions flex items-center gap-2 ml-auto">
         <div id="user-bar" class="hidden flex items-center min-w-0 gap-2 justify-end">
           <span id="user-label" class="text-xs font-medium truncate min-w-0 max-w-[6.5rem] sm:max-w-[10rem]" style="color:#b8c5d3;"></span>
-          <button id="btn-reset-demo" type="button" class="hidden btn btn-ghost whitespace-nowrap">Reset demo</button>
-          <button id="btn-logout" type="button" class="btn btn-ghost whitespace-nowrap">Log out</button>
+          <button id="btn-reset-demo" type="button" class="hidden btn btn-ghost whitespace-nowrap">Reset demo data</button>
+          <button id="btn-logout" type="button" class="btn btn-ghost whitespace-nowrap">Sign out</button>
         </div>
         <button type="button" id="btn-goto-login" class="btn btn-primary">Sign in</button>
         <button type="button" class="btn-theme-icon btn-ghost shrink-0" data-theme-toggle aria-label="Switch to light mode"></button>
@@ -1287,7 +1406,7 @@
 
   <div id="fleet-strip" class="fleet-strip hidden" aria-label="Live fleet overview">
     <div class="max-w-4xl mx-auto px-4 sm:px-5 fleet-strip-inner">
-      <span class="fleet-live industrial"><i aria-hidden="true"></i> Live fleet</span>
+      <span class="fleet-live industrial"><i aria-hidden="true"></i> Live status</span>
       <div id="fleet-strip-stats" class="fleet-stats"></div>
     </div>
   </div>
@@ -1314,12 +1433,12 @@
       <div class="login-layer login-layer--shade" aria-hidden="true"></div>
       <div class="login-hero-inner" data-parallax="0.012">
         <p class="login-hero-eyebrow">Heavy construction · Trucking fleet</p>
-        <h2 class="login-hero-title serif">Monitor every asset on site</h2>
-        <p class="login-hero-copy">Live fleet visibility for breakdowns—status, SLA alerts, spares flow, and close-out records in one command view.</p>
+        <h2 class="login-hero-title serif">Get every machine back to work, faster</h2>
+        <p class="login-hero-copy">Report breakdowns, follow each repair step by step, and keep a clear record from inspection to close-out.</p>
         <ul class="login-hero-points" aria-label="Capabilities">
-          <li>Live fleet health &amp; downtime clocks</li>
-          <li>Stage KPIs with SLA breach highlighting</li>
-          <li>Board history &amp; CSV exports for audits</li>
+          <li>Live downtime clocks for every machine</li>
+          <li>Deadline alerts when a step runs late</li>
+          <li>Full history and CSV exports for audits</li>
         </ul>
       </div>
     </div>
@@ -1330,18 +1449,20 @@
         <div class="text-center mb-6">
           <span class="login-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16v2H4z"/><path d="M7 17V9l5-3 5 3v8"/><path d="M9.5 12h5"/><path d="M3 8h4l1.5-3h7L17 8"/></svg></span>
           <h1 class="serif text-3xl mt-3">Sign in</h1>
-          <p class="text-xs mt-2 industrial login-panel-meta">Build {{SITEGUARD_BUILD}}</p>
+          <p class="text-sm mt-2 login-panel-meta" style="font-weight:500;">Sign in to your SiteGuard account</p>
+          <p class="text-xs mt-1 login-panel-meta" style="opacity:.7;">Build {{SITEGUARD_BUILD}}</p>
         </div>
         <form id="form-login" class="login-glass card p-6 space-y-3">
           <div class="login-field-wrap" id="login-credentials">
-            <input id="login-username" type="text" autocomplete="username" autocapitalize="none" placeholder="Username" required class="field login-field" />
+            <input id="login-username" type="text" autocomplete="username" autocapitalize="none" placeholder="Username" aria-label="Username" required class="field login-field" />
           </div>
           <div class="login-field-wrap">
-            <input id="login-password" type="password" autocomplete="current-password" placeholder="Password" required class="field login-field" />
+            <input id="login-password" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password" required class="field login-field" style="padding-right:4.25rem;" />
+            <button type="button" id="btn-toggle-password" class="pw-toggle" aria-label="Show password" aria-pressed="false">Show</button>
           </div>
-          <div id="login-error" class="hidden text-sm font-medium" style="color:#fb7185;"></div>
+          <div id="login-error" class="hidden text-sm font-medium" role="alert" style="color:#fb7185;"></div>
           <p id="login-demo-hint" class="hidden text-xs login-panel-meta text-center"></p>
-          <button type="submit" class="btn btn-primary login-submit" style="padding:.8rem 1rem;">Log in</button>
+          <button type="submit" class="btn btn-primary login-submit" style="padding:.8rem 1rem;">Sign in</button>
         </form>
       </div>
     </div>
@@ -1354,7 +1475,7 @@
       <div class="card p-6 sm:p-7 space-y-5">
         <div>
           <h2 class="serif text-2xl" style="color: var(--navy);">Report a breakdown</h2>
-          <p class="text-sm mt-1" style="color: var(--muted);">Choose the machine that has stopped working.</p>
+          <p class="text-sm mt-1" style="color: var(--muted);">Select the machine that has stopped working. The mechanical team is notified straight away.</p>
         </div>
         <form id="form-create-breakdown" class="space-y-5">
           <div>
@@ -1371,11 +1492,11 @@
 
     <section id="view-board" class="space-y-4 hidden">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="serif text-2xl" style="color: var(--navy);">Fleet board — all breakdowns</h2>
+        <h2 class="serif text-2xl" style="color: var(--navy);">All breakdowns</h2>
         <div class="flex flex-wrap items-center gap-2">
-          <button type="button" data-csv-export="tickets" class="btn btn-outline btn-sm">Breakdowns CSV</button>
-          <button type="button" data-csv-export="events" class="btn btn-outline btn-sm">Activity log CSV</button>
-          <label class="text-xs font-medium flex items-center gap-2" style="color: var(--muted);"><input id="board-show-closed" type="checkbox" class="rounded" /> Include closed breakdowns</label>
+          <button type="button" data-csv-export="tickets" class="btn btn-outline btn-sm">Export breakdowns (CSV)</button>
+          <button type="button" data-csv-export="events" class="btn btn-outline btn-sm">Export activity log (CSV)</button>
+          <label class="text-xs font-medium flex items-center gap-2 chk" style="color: var(--muted);"><input id="board-show-closed" type="checkbox" class="rounded" /> Show closed breakdowns</label>
         </div>
       </div>
       <div id="board-list" class="space-y-4"></div>
@@ -1383,17 +1504,17 @@
 
     <section id="view-dashboard" class="space-y-5 hidden">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="serif text-2xl" style="color: var(--navy);">Fleet overview</h2>
+        <h2 class="serif text-2xl" style="color: var(--navy);">Overview</h2>
         <div class="flex flex-wrap items-center gap-2">
-          <button type="button" data-csv-export="machines" class="btn btn-outline btn-sm">Machine summary CSV</button>
-          <button type="button" data-csv-export="stages" class="btn btn-outline btn-sm">Stage metrics CSV</button>
+          <button type="button" data-csv-export="machines" class="btn btn-outline btn-sm">Export machine summary (CSV)</button>
+          <button type="button" data-csv-export="stages" class="btn btn-outline btn-sm">Export step metrics (CSV)</button>
         </div>
       </div>
-      <div id="kpi-row" class="grid grid-cols-2 sm:grid-cols-4 gap-3"></div>
+      <div id="kpi-row" class="grid grid-cols-1 min-[420px]:grid-cols-3 gap-3"></div>
       <div class="card overflow-hidden">
-        <div class="px-5 py-4" style="border-bottom:1px solid var(--line);"><span class="label">Open breakdowns by workflow step</span></div>
+        <div class="px-5 py-4" style="border-bottom:1px solid var(--line);"><span class="label">Open breakdowns by step</span></div>
         <div class="overflow-x-auto"><table class="w-full text-left text-sm">
-          <thead><tr class="label dashboard-table-head"><th class="py-3 px-5 font-semibold">Workflow step</th><th class="py-3 px-4 text-right font-semibold">Open</th><th class="py-3 px-4 text-right font-semibold">Overdue</th><th class="py-3 px-5 text-right font-semibold">Avg hours here</th></tr></thead>
+          <thead><tr class="label dashboard-table-head"><th class="py-3 px-5 font-semibold">Workflow step</th><th class="py-3 px-4 text-right font-semibold">Open</th><th class="py-3 px-4 text-right font-semibold">Overdue</th><th class="py-3 px-5 text-right font-semibold">Avg time</th></tr></thead>
           <tbody id="stage-table"></tbody>
         </table></div>
       </div>
@@ -1451,15 +1572,15 @@
       pending_inspection: { label: "Awaiting inspection", tone: "t-amber" },
       pending_parts_check: { label: "Checking site store stock", tone: "t-sky" },
       pending_dispatch: { label: "Awaiting central store", tone: "t-violet" },
-      pending_local_purchase: { label: "Buy parts at site", tone: "t-amber" },
+      pending_local_purchase: { label: "Buy parts locally", tone: "t-amber" },
       in_transit: { label: "Parts on the way", tone: "t-indigo" },
       quotation_requested: { label: "Awaiting vendor quotes", tone: "t-amber" },
       pending_quotation: { label: "Submit quote to management", tone: "t-sky" },
-      pending_approval: { label: "Awaiting management OK", tone: "t-violet" },
+      pending_approval: { label: "Awaiting management approval", tone: "t-violet" },
       pending_vendor_dispatch: { label: "Send machine to vendor", tone: "t-amber" },
       vendor_repair_in_progress: { label: "At vendor workshop", tone: "t-blue" },
-      repair_in_progress: { label: "Workshop repair on site", tone: "t-blue" },
-      cleared: { label: "Machine ready (closing)", tone: "t-green" },
+      repair_in_progress: { label: "Repair in progress (site)", tone: "t-blue" },
+      cleared: { label: "Machine ready — closing", tone: "t-green" },
       closed: { label: "Closed", tone: "t-gray" }
     };
     const STAGE_ORDER = Object.keys(STATUS).filter((s) => s !== "closed");
@@ -1481,7 +1602,7 @@
       head_office: ["pending_dispatch"],
       management: ["pending_approval"]
     };
-    const VIEW_LABEL = { report: "Report breakdown", tasks: "My work queue", board: "Fleet board", dashboard: "Overview" };
+    const VIEW_LABEL = { report: "Report breakdown", tasks: "My tasks", board: "All breakdowns", dashboard: "Overview" };
 
     function viewsFor(role) {
       const r = effectiveRole(role);
@@ -1541,13 +1662,28 @@
       return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
     const $ = (id) => document.getElementById(id);
+    // Small floating message for errors that do not belong to a card (downloads, file opening, oversize files).
+    let toastTimer = 0;
+    function toastError(msg) {
+      let el = $("toast");
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "toast";
+        el.setAttribute("role", "alert");
+        document.body.appendChild(el);
+      }
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 5000);
+    }
     const getMachine = (id) => state.machines.find((m) => m.machine_id === id);
     const inr = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
     function daysFromNowDate(days) {
       return new Date(Date.now() + days * 86400000).toISOString().split("T")[0];
     }
-    // ponytail: all durations in hours; under 1h uses decimal hours (e.g. 0.5h).
+    // All durations in hours; under 1h uses decimal hours (e.g. 0.5h).
     function formatHours(hours) {
       const n = Number(hours) || 0;
       const neg = n < 0;
@@ -1631,16 +1767,17 @@
     // Progress bar per repair route: steps before the current one are done.
     const FLOW = {
       in_house: {
-        steps: ["Reported", "Inspection", "Spares", "Workshop repair", "Machine ready", "Closed"],
-        at: { pending_inspection: 1, pending_parts_check: 2, pending_dispatch: 2, pending_local_purchase: 2, in_transit: 2, repair_in_progress: 3, cleared: 4, closed: 5 }
+        // "Machine ready" closes the report automatically, so they are one step for the user.
+        steps: ["Reported", "Inspection", "Spares", "Workshop repair", "Ready & closed"],
+        at: { pending_inspection: 1, pending_parts_check: 2, pending_dispatch: 2, pending_local_purchase: 2, in_transit: 2, repair_in_progress: 3, cleared: 4, closed: 4 }
       },
       outside: {
-        steps: ["Reported", "Inspection", "Ask vendors", "Submit quote", "Management OK", "Off-site repair", "Machine ready", "Closed"],
-        at: { pending_inspection: 1, quotation_requested: 2, pending_quotation: 3, pending_approval: 4, pending_vendor_dispatch: 5, vendor_repair_in_progress: 5, cleared: 6, closed: 7 }
+        steps: ["Reported", "Inspection", "Ask vendors", "Submit quote", "Management OK", "Off-site repair", "Ready & closed"],
+        at: { pending_inspection: 1, quotation_requested: 2, pending_quotation: 3, pending_approval: 4, pending_vendor_dispatch: 5, vendor_repair_in_progress: 5, cleared: 6, closed: 6 }
       },
       unknown: {
-        steps: ["Reported", "Inspection", "Repair", "Machine ready", "Closed"],
-        at: { pending_inspection: 1, cleared: 3, closed: 4 }
+        steps: ["Reported", "Inspection", "Repair", "Ready & closed"],
+        at: { pending_inspection: 1, cleared: 3, closed: 3 }
       }
     };
 
@@ -1665,7 +1802,7 @@
       const d = data && data.detail;
       if (typeof d === "string") return d;
       if (Array.isArray(d)) return d.map((x) => x.msg.replace(/^Value error, /, "")).join("; ");
-      if (status >= 500) return "Server error — restart the app or reset the demo database.";
+      if (status >= 500) return "Something went wrong on the server. Please try again in a moment.";
       return status ? `Request failed (${status}).` : "Request failed.";
     }
     async function apiRequest(method, path, body = null) {
@@ -2006,7 +2143,7 @@
         ? Object.values(state.metrics.overdue_by_stage || {}).reduce((a, b) => a + b, 0)
         : overdue;
       const stats = [
-        { l: "Fleet active", v: `${active}/${state.machines.length}`, tone: active === state.machines.length ? "ok" : "warn" },
+        { l: "Machines running", v: `${active}/${state.machines.length}`, tone: active === state.machines.length ? "ok" : "warn" },
         { l: "Machines down", v: String(broken), tone: broken ? "bad" : "ok" },
         { l: "Open breakdowns", v: String(open), tone: open ? "warn" : "ok" },
         { l: "Overdue steps", v: String(sla), tone: sla ? "bad" : "ok" },
@@ -2022,11 +2159,11 @@
         state.selectedMachineId = active[0] ? active[0].machine_id : "";
       }
       if (!active.length) {
-        sel.innerHTML = `<option value="">All machines are currently broken down</option>`;
+        sel.innerHTML = `<option value="">All machines already have an open breakdown</option>`;
       } else {
         sel.innerHTML = state.machines.map((m) =>
           `<option value="${m.machine_id}" ${m.status === "broken_down" ? "disabled" : ""} ${m.machine_id === state.selectedMachineId ? "selected" : ""}>${
-            m.status === "broken_down" ? "● Broken — " : ""}${esc(m.name)} (${esc(m.location)})</option>`).join("");
+            m.status === "broken_down" ? "⚠ Already reported — " : ""}${esc(m.name)} (${esc(m.location)})</option>`).join("");
       }
       const submitting = !!state.busy.report;
       const submit = $("btn-submit-breakdown");
@@ -2042,7 +2179,7 @@
       const t = ack.ticket || state.tickets.find((x) => x.machine_id === ack.machineId && x.status === "pending_inspection");
       ackEl.classList.remove("hidden");
       ackEl.innerHTML = `<div class="ack" role="status" style="margin-bottom:1rem;"><span class="tick">✓</span>
-        <div>Breakdown reported for ${esc(ack.name)}<small>The mechanical team has been notified${t ? " · inspection " + (t.is_overdue ? "overdue" : "due in " + formatLive((new Date(t.sla_due_at) - nowMs()) / 3600000)) : ""}.${canViewBoard(state.me.role) ? " Track it on the Board." : ""}</small></div></div>`;
+        <div>Breakdown reported for ${esc(ack.name)}<small>The mechanical team has been notified${t ? " · inspection " + (t.is_overdue ? "overdue" : "due in " + formatLive((new Date(t.sla_due_at) - nowMs()) / 3600000)) : ""}.${canViewBoard(state.me.role) ? " Track it under All breakdowns." : ""}</small></div></div>`;
     }
 
     // ---- task cards -------------------------------------------------------
@@ -2254,7 +2391,7 @@
         ${lbl("Remarks")}
         ${input(t, "qreqnote", 'placeholder="Which vendors were asked, what work/parts, when you expect the quote…"', "textarea")}
         ${upload(t, "quotation_request", "Attach RFQ proof (PDF or photo, optional)")}
-        ${btn("quotation_request_continue", t, "Quotation received — Next", "primary")}
+        ${btn("quotation_request_continue", t, "Quote received — continue", "primary")}
         </div>`;
     }
 
@@ -2271,7 +2408,7 @@
       switch (t.status) {
         case "pending_inspection": {
           const route = choiceVal(t, "inspect");
-          let body = `${lbl("Next step")}${stepSelect(t, "inspect", "Select where this machine will be repaired…", [
+          let body = `${lbl("Next step")}${stepSelect(t, "inspect", "Choose where the machine will be repaired…", [
             { value: "in_house", label: "Repair on site (in-house workshop)" },
             { value: "outside", label: "Send to vendor (off site)" }
           ])}`;
@@ -2283,7 +2420,7 @@
         }
         case "pending_parts_check": {
           const stock = choiceVal(t, "parts");
-          let body = `${lbl("Next step")}${stepSelect(t, "parts", "After checking the site store shelves…", [
+          let body = `${lbl("Next step")}${stepSelect(t, "parts", "Are the parts in the site store?", [
             { value: "available", label: "We have the parts — start workshop repair" },
             { value: "missing", label: "Not in stock — request from central store" }
           ])}`;
@@ -2292,7 +2429,7 @@
               ${upload(t, "parts_request", "Optional: attach photo or PDF (part label, site stock photo)")}
               ${btn("parts_missing", t, "Send parts request", "primary")}</div>`;
           } else if (stock === "available") {
-            body += `<div class="mt-2.5">${btn("parts_available", t, "Start repair with site stock", "success")}</div>`;
+            body += `<div class="mt-2.5">${btn("parts_available", t, "Start repair using site stock", "success")}</div>`;
           }
           return body;
         }
@@ -2333,7 +2470,7 @@
           return `<div class="text-[13px]" style="color:var(--muted);">Central store asked you to purchase on site. Place the order, then tell the site store when to expect delivery.</div>
             ${input(t, "localorder", 'placeholder="Vendor or shop, PO/bill number, what was ordered"', "textarea")}
             <div>${lbl("Expected on site by")}<input data-draft="${t.ticket_id}:eta" type="date" value="${dv(t, "eta") || daysFromNowDate(2)}" class="field" /></div>
-            ${btn("local_ordered", t, "Parts ordered — notify site store", "primary")}`;
+            ${btn("local_ordered", t, "Order placed — notify site store", "primary")}`;
         case "in_transit": {
           const qc = choiceVal(t, "grnqc");
           const intro = t.parts_source === "local"
@@ -2348,7 +2485,7 @@
           if (qc === "ok") {
             body += `<div class="space-y-2.5 mt-2.5">
               ${input(t, "grn", 'placeholder="GRN or store entry number (optional)"')}
-              ${btn("receive", t, "Log receipt in site store", "success")}
+              ${btn("receive", t, "Confirm receipt at site store", "success")}
             </div>`;
           } else if (qc === "wrong") {
             const backLabel = t.parts_source === "central"
@@ -2374,14 +2511,14 @@
           return `<div class="text-[13px] mb-2" style="color:var(--muted);">Confirm when the machine has left site for the vendor workshop.</div>
             <div class="space-y-2.5">
             ${input(t, "vdispatch", 'placeholder="Low-bed/trailer, date, odometer, damage notes"', "textarea")}
-            ${btn("vendor_sent", t, "Yes — machine dispatched", "primary")}
+            ${btn("vendor_sent", t, "Confirm machine sent to vendor", "primary")}
             </div>`;
         case "vendor_repair_in_progress":
           return `<div class="text-[13px]" style="color:var(--muted);">When the machine returns from the vendor workshop, record condition and close the breakdown.</div>
             ${input(t, "vreceive", 'placeholder="Arrival date, transporter, test-run result"', "textarea")}
-            ${btn("vehicle_receive", t, "Machine back — close breakdown", "success")}`;
+            ${btn("vehicle_receive", t, "Confirm machine received — close", "success")}`;
         case "repair_in_progress":
-          return `${btn("clear", t, "Machine repaired — mark ready", "success")}`;
+          return `${btn("clear", t, "Mark machine ready", "success")}`;
         default:
           return "";
       }
@@ -2446,7 +2583,7 @@
         .sort((a, b) => state.acks[a].index - state.acks[b].index)
         .forEach((id) => cards.splice(Math.min(state.acks[id].index, cards.length), 0, doneCard(id, state.acks[id])));
       $("view-tasks").innerHTML = cards.length === 0
-        ? `<div class="card p-10 text-center"><div class="serif text-xl" style="color:var(--navy);">Queue empty</div><div class="text-sm mt-1" style="color:var(--muted);">No breakdowns need your action right now.</div></div>`
+        ? `<div class="card p-10 text-center"><div class="serif text-xl" style="color:var(--navy);">You're all caught up</div><div class="text-sm mt-1" style="color:var(--muted);">No breakdowns need your action right now. New tasks appear here automatically.</div></div>`
         : cards.join("");
     }
 
@@ -2592,7 +2729,7 @@
         .filter((t) => showClosed || t.status !== "closed")
         .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
       $("board-list").innerHTML = list.length === 0
-        ? `<div class="card p-10 text-center text-sm" style="color:var(--muted);">No breakdowns.</div>`
+        ? `<div class="card p-10 text-center text-sm" style="color:var(--muted);">No breakdowns to show.</div>`
         : list.map((t) => {
           const open = !!state.openHistory[t.ticket_id];
           const events = state.history[t.ticket_id];
@@ -2604,8 +2741,8 @@
             <div class="flex flex-wrap items-center justify-between gap-2 mt-3">
               <span class="text-xs" style="color:var(--muted);">Downtime ${liveDowntime(t)}</span>
               <div class="flex items-center gap-3">
-                <button type="button" data-csv-export="ticket-events" data-ticket-id="${t.ticket_id}" title="Download history CSV" aria-label="Download history CSV" class="text-xs font-semibold underline underline-offset-2" style="color:var(--navy);">↓</button>
-                <button type="button" data-history="${t.ticket_id}" class="text-xs font-semibold underline underline-offset-2" style="color:var(--navy);">${open ? "Hide history" : "History"}</button>
+                <button type="button" data-csv-export="ticket-events" data-ticket-id="${t.ticket_id}" title="Download this breakdown's history as CSV" aria-label="Download this breakdown's history as CSV" class="link-btn">Export CSV</button>
+                <button type="button" data-history="${t.ticket_id}" class="link-btn" aria-expanded="${open}">${open ? "Hide history" : "View history"}</button>
               </div>
             </div>${timeline}</div>`;
         }).join("");
@@ -2782,14 +2919,14 @@
             for (const f of pending) await postFile(id, "quotation", f);
             delete state.pendingUploadLists[`${id}:quotation`];
             return apiRequest("PUT", `/api/tickets/${id}/quotation`, { quote_details: remarks });
-          }, "Submitted.", id);
+          }, "Quote sent to management for approval.", id);
         }
         case "approve":
           return act(put("approval", { approved: true, note: field(id, "note") || null }), "Quotation approved.", id);
         case "reject": {
           const note = field(id, "note");
           if (!note) return fail("Give a reason for rejecting.");
-          return act(put("approval", { approved: false, note }), "Quotation sent back.", id);
+          return act(put("approval", { approved: false, note }), "Quote sent back for revision.", id);
         }
         case "vendor_sent":
         case "vendor_not_sent": {
@@ -2805,10 +2942,10 @@
         case "vehicle_receive": {
           const note = field(id, "vreceive");
           if (note.length < 3) return fail("Enter receipt remarks.");
-          return act(put("vehicle-receive", { note }), "Vehicle received. Breakdown closed; machine is active.", id);
+          return act(put("vehicle-receive", { note }), "Machine received. Breakdown closed and machine active again.", id);
         }
         case "clear":
-          return act(put("clear", null), "Machine ready — breakdown closed.", id);
+          return act(put("clear", null), "Machine marked ready. Breakdown closed.", id);
       }
     }
 
@@ -2865,7 +3002,7 @@
         });
         await refreshFromServer();
       } catch (e) {
-        // File list refreshes on next open; no global toast.
+        if (e.status !== 401) toastError(e.message || "Could not remove the attachment.");
       }
     }
 
@@ -2879,7 +3016,7 @@
         else { const a = document.createElement("a"); a.href = url; a.download = ""; a.click(); }
       } catch (e) {
         if (win) win.close();
-        fail("Could not open the file.");
+        toastError("Could not open the file. Please try again.");
       }
     }
 
@@ -2921,7 +3058,7 @@
         a.click();
         URL.revokeObjectURL(obj);
       } catch (e) {
-        fail(e.message || "Could not download CSV.");
+        toastError(e.message || "Could not download the CSV file.");
       }
     }
 
@@ -2961,7 +3098,7 @@
           if (!file) return;
           if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
             e.target.value = "";
-            return fail(`File is larger than ${MAX_UPLOAD_MB} MB.`);
+            return toastError(`File is larger than ${MAX_UPLOAD_MB} MB.`);
           }
           const key = `${id}:${kind}`;
           if (kind === "quotation" || kind === "parts_request") {
@@ -2970,7 +3107,7 @@
             const list = state.pendingUploadLists[key] || [];
             if (onServer + list.length >= MAX_ATTACH_PER_KIND) {
               e.target.value = "";
-              return fail(`At most ${MAX_ATTACH_PER_KIND} files per ticket.`);
+              return toastError(`You can attach up to ${MAX_ATTACH_PER_KIND} files per breakdown.`);
             }
             state.pendingUploadLists[key] = [...list, file];
           } else {
@@ -2988,12 +3125,22 @@
         if (!b) return;
         state.activeView = b.getAttribute("data-view-tab");
         renderAll();
+        window.scrollTo({ top: 0 });
+      });
+      const pw = $("login-password");
+      $("btn-toggle-password").addEventListener("click", (e) => {
+        const show = pw.type === "password";
+        pw.type = show ? "text" : "password";
+        e.currentTarget.textContent = show ? "Hide" : "Show";
+        e.currentTarget.setAttribute("aria-label", show ? "Hide password" : "Show password");
+        e.currentTarget.setAttribute("aria-pressed", String(show));
+        pw.focus();
       });
 
       $("btn-reset-demo").addEventListener("click", async () => {
-        if (!confirm("Delete all tickets and restore the demo data?")) return;
+        if (!confirm("Delete all breakdowns and restore the original demo data? This cannot be undone.")) return;
         state.drafts = {};
-        await act(() => apiRequest("POST", "/api/reset-demo"), "Demo data reset.");
+        await act(() => apiRequest("POST", "/api/reset-demo"), "Demo data has been reset.");
       });
 
       $("form-login").addEventListener("submit", async (e) => {
@@ -3105,7 +3252,11 @@
           try {
             state.history[id] = await apiRequest("GET", `/api/tickets/${id}/events`);
             renderBoard();
-          } catch (err) { /* history stays closed; user can retry */ }
+          } catch (err) {
+            state.openHistory[id] = false;
+            renderBoard();
+            if (err.status !== 401) toastError("Could not load the history. Please try again.");
+          }
         }
       });
 
@@ -3119,7 +3270,7 @@
         .then((cfg) => {
           if (!cfg?.demo_password) return;
           const el = $("login-demo-hint");
-          el.textContent = `Demo: ${cfg.demo_username || "ramesh"} / ${cfg.demo_password} (all demo users share this password)`;
+          el.textContent = `Demo login: ${cfg.demo_username || "ramesh"} / ${cfg.demo_password} (same password for all demo users)`;
           el.classList.remove("hidden");
         })
         .catch(() => {});

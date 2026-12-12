@@ -108,6 +108,17 @@ with TestClient(main.app) as c:
     call("PUT", f"/api/tickets/{t1}/parts-check", mech, 200, "parts missing -> requisition", {"available": False, "parts_required": "Hose 1in x2"})
     upload(t1, mech, "parts_request", PDF, 409, "parts request file only while checking stock")
     check(any(f["kind"] == "parts_request" for f in tickets()[t1]["files"]), "parts request file stays on ticket for central store")
+    central_task = next(x for x in c.get("/api/bootstrap", headers=central).json()["my_tasks"] if x["ticket_id"] == t1)
+    check(any(f["kind"] == "parts_request" for f in central_task.get("files", [])), "central my_tasks includes parts_request file")
+    tp = call("POST", "/api/tickets/create", site, 201, "PM requisition path", {"machine_id": M_OUT})["ticket_id"]
+    call("PUT", f"/api/tickets/{tp}/inspect", pm, 200, "P&M inspects in-house", inspect)
+    upload(tp, pm, "parts_request", PNG, 201, "P&M attaches PNG before requisition", name="battery.png")
+    call("PUT", f"/api/tickets/{tp}/parts-check", pm, 200, "P&M sends parts request", {"available": False, "parts_required": "Batteries DDD"})
+    ct2 = next(x for x in c.get("/api/bootstrap", headers=central).json()["my_tasks"] if x["ticket_id"] == tp)
+    check(
+        any(f["kind"] == "parts_request" and f.get("content_type") == "image/png" for f in ct2.get("files", [])),
+        "central sees Meera PNG on requisition ticket",
+    )
     call("PUT", f"/api/tickets/{t1}/dispatch", mech, 403, "mechanical cannot dispatch", {"dispatch_details": "x", "eta_date": "2030-01-01"})
     call("PUT", f"/api/tickets/{t1}/dispatch", central, 422, "dispatch needs uploaded documents", {"dispatch_details": "Truck MH12-1234", "eta_date": "2030-01-01"})
     dfile = upload(t1, central, "dispatch", PDF, 201, "central store attaches dispatch challan")

@@ -698,6 +698,15 @@
     .remark-composer-bar { display: flex; align-items: center; gap: .5rem; padding: .45rem .55rem; border-top: 1px solid var(--line); background: #faf9f7; }
     .remark-composer-bar input[type="file"] { flex: 1; min-width: 0; font-size: .75rem; font-weight: 500; }
     /* Attachment box (theme-aware). */
+    .parts-req-preview {
+      display: block;
+      max-height: 140px;
+      max-width: 100%;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      object-fit: contain;
+      background: #f4f2ee;
+    }
     .upload-box {
       border-radius: 12px;
       padding: 0.75rem;
@@ -1993,6 +2002,7 @@
       if (state.activeView === "board") renderBoard();
       if (state.activeView === "dashboard") renderDashboard();
       renderFleetStrip();
+      hydrateFilePreviews();
     }
 
     function renderFleetStrip() {
@@ -2154,8 +2164,6 @@
 
     const deferredQuotationUpload = (t, label) =>
       `${upload(t, "quotation", label, true)}${pendingUploadListHtml(t, "quotation")}`;
-    const deferredPartsRequestUpload = (t, label) =>
-      `${upload(t, "parts_request", label, true)}${pendingUploadListHtml(t, "parts_request")}`;
     const pair = (a, b) => `<div class="grid grid-cols-2 gap-2.5">${a}${b}</div>`;
 
     function canRemoveFile(t, f) {
@@ -2167,7 +2175,8 @@
       if (f.kind === "quotation_request")
         return (r === "mech_engineer" || r === "pm_incharge") && t.status === "quotation_requested";
       if (f.kind === "parts_request")
-        return (r === "mech_engineer" || r === "pm_incharge") && t.status === "pending_parts_check";
+        return (r === "mech_engineer" || r === "pm_incharge") &&
+          (t.status === "pending_parts_check" || t.status === "pending_dispatch");
       return false;
     }
 
@@ -2196,6 +2205,23 @@
       const spares = sparesPathText(t);
       if (spares) row("Spares", esc(spares));
       if (t.parts_required) row("Parts needed", esc(t.parts_required));
+      const partsReqFiles = (t.files || []).filter((f) => f.kind === "parts_request");
+      if (partsReqFiles.length) {
+        const previews = partsReqFiles
+          .map((f) => {
+            const ct = f.content_type || "";
+            const img =
+              ct.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(f.filename)
+                ? `<img data-file-id="${f.file_id}" alt="Parts reference" class="parts-req-preview mt-1" />`
+                : "";
+            return `<div class="parts-req-file-block">
+              <button type="button" data-file="${f.file_id}" class="underline underline-offset-2" style="color:var(--navy);">${esc(f.filename)}</button>${img}</div>`;
+          })
+          .join("");
+        row("Parts request file", previews);
+      } else if (t.parts_required && t.status === "pending_dispatch" && effectiveRole(state.me?.role) === "central_store") {
+        row("Parts request file", `<span style="color:var(--muted);">No photo or PDF was attached by workshop</span>`);
+      }
       if (t.dispatch_details) row("Parts supply update", esc(t.dispatch_details));
       if (t.parts_received_note) row("Site store receipt", esc(t.parts_received_note));
       if (t.parts_issue_note) rows.push(`<div class="rounded-lg px-3 py-2 mt-1" style="background:#fdeef1; color:#9f1239;"><strong>Wrong or defective parts:</strong> ${esc(t.parts_issue_note)}</div>`);
@@ -2275,7 +2301,7 @@
           ])}`;
           if (stock === "missing") {
             body += `<div class="space-y-2.5 mt-2.5">${input(t, "parts", 'placeholder="Part numbers, quantities, and machine model if needed"', "textarea")}
-              ${deferredPartsRequestUpload(t, "Optional: attach photo or PDF (part label, site stock photo)")}
+              ${upload(t, "parts_request", "Optional: attach photo or PDF (part label, site stock photo)")}
               ${btn("parts_missing", t, "Send parts request", "primary")}</div>`;
           } else if (stock === "available") {
             body += `<div class="mt-2.5">${btn("parts_available", t, "Start repair with site stock", "success")}</div>`;
@@ -2283,6 +2309,14 @@
           return body;
         }
         case "pending_dispatch": {
+          const r = effectiveRole(state.me?.role);
+          if (r === "mech_engineer" || r === "pm_incharge") {
+            if (filesForKind(t, "parts_request").length) {
+              return `<div class="text-[13px]" style="color:var(--muted);">With central store now. They can see your parts list and any photo you attached.</div>`;
+            }
+            return `<div class="text-[13px] mb-2" style="color:var(--muted);">Central store is waiting. Attach a photo or PDF for them if you have not already.</div>
+              ${upload(t, "parts_request", "Attach photo or PDF (part label, site photo)")}`;
+          }
           const replacement = isReplacementDispatch(t);
           const central = replacement ? "dispatch" : choiceVal(t, "central");
           let body = replacement
@@ -2695,10 +2729,12 @@
         case "parts_missing": {
           const parts = field(id, "parts");
           if (!parts) return fail("List the parts needed from the central store.");
-          const pending = state.pendingUploadLists[`${id}:parts_request`] || [];
+          if (state.busy[id]) return fail("Wait for the photo upload to finish, then send.");
           return act(async () => {
-            for (const f of pending) await postFile(id, "parts_request", f);
-            delete state.pendingUploadLists[`${id}:parts_request`];
+            const input = document.querySelector(`input[data-upload="${id}:parts_request"]`);
+            const picked = input && input.files && input.files[0];
+            if (picked) await postFile(id, "parts_request", picked);
+            if (input) input.value = "";
             return apiRequest("PUT", `/api/tickets/${id}/parts-check`, { available: false, parts_required: parts });
           }, "Parts request sent to central store.", id);
         }
@@ -2845,6 +2881,24 @@
       }
     }
 
+    const previewBlobUrls = new Set();
+
+    async function hydrateFilePreviews() {
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (!token) return;
+      for (const img of document.querySelectorAll("img.parts-req-preview[data-file-id]:not([data-loaded])")) {
+        const fileId = img.getAttribute("data-file-id");
+        img.setAttribute("data-loaded", "1");
+        try {
+          const res = await fetch(`/api/files/${fileId}`, { headers: { Authorization: "Bearer " + token } });
+          if (!res.ok) continue;
+          const url = URL.createObjectURL(await res.blob());
+          previewBlobUrls.add(url);
+          img.src = url;
+        } catch (_) { /* preview optional */ }
+      }
+    }
+
     async function openFile(fileId) {
       const win = window.open("", "_blank"); // opened synchronously so the popup blocker allows it
       try {
@@ -2940,13 +2994,13 @@
             return fail(`File is larger than ${MAX_UPLOAD_MB} MB.`);
           }
           const key = `${id}:${kind}`;
-          if (kind === "quotation") {
+          if (kind === "quotation" || kind === "parts_request") {
             const t = state.tickets.find((x) => x.ticket_id === id);
-            const onServer = t ? quotationFilesOnTicket(t).length : 0;
+            const onServer = t ? filesForKind(t, kind).length : 0;
             const list = state.pendingUploadLists[key] || [];
-            if (onServer + list.length >= 5) {
+            if (onServer + list.length >= MAX_ATTACH_PER_KIND) {
               e.target.value = "";
-              return fail("At most 5 quotation files per ticket.");
+              return fail(`At most ${MAX_ATTACH_PER_KIND} files per ticket.`);
             }
             state.pendingUploadLists[key] = [...list, file];
           } else {

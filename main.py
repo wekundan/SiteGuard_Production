@@ -190,7 +190,7 @@ def sla_due_at(status_: TicketStatus, stage_entered_at: datetime, eta_date: Opti
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-insecure-secret-change-me").encode()
 TOKEN_TTL_SECONDS = 12 * 3600
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD") or "siteguard123"  # `or`: blank env var falls back too
-APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.14.4")
+APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.15.0")
 
 
 def hash_password(password: str) -> str:
@@ -996,15 +996,15 @@ STAGE_LABELS: dict[str, str] = {
     "pending_inspection": "Awaiting inspection",
     "pending_parts_check": "Checking site store stock",
     "pending_dispatch": "Awaiting central store",
-    "pending_local_purchase": "Buy parts locally",
+    "pending_local_purchase": "Buy parts at site",
     "in_transit": "Parts on the way",
     "quotation_requested": "Awaiting vendor quotes",
     "pending_quotation": "Submit quote to management",
-    "pending_approval": "Awaiting management approval",
+    "pending_approval": "Awaiting management OK",
     "pending_vendor_dispatch": "Send machine to vendor",
     "vendor_repair_in_progress": "At vendor workshop",
-    "repair_in_progress": "Repair in progress (site)",
-    "cleared": "Machine ready — closing",
+    "repair_in_progress": "Workshop repair on site",
+    "cleared": "Machine ready (closing)",
     "closed": "Closed",
 }
 

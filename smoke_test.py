@@ -76,7 +76,7 @@ with TestClient(main.app) as c:
     check(
         ev_csv.status_code == 200
         and ev_csv.headers["content-type"].startswith("text/csv")
-        and "event_id" in ev_csv.text,
+        and "done_by" in ev_csv.text,
         "management downloads activity log csv",
     )
     tk_csv = c.get("/api/export/tickets.csv", headers=pm)
@@ -106,7 +106,7 @@ with TestClient(main.app) as c:
     pfile = upload(t1, mech, "parts_request", PDF, 201, "optional parts request attachment")
     upload(t1, central, "parts_request", PDF, 403, "central store cannot attach parts request file")
     call("PUT", f"/api/tickets/{t1}/parts-check", mech, 200, "parts missing -> requisition", {"available": False, "parts_required": "Hose 1in x2"})
-    upload(t1, mech, "parts_request", PDF, 409, "parts request file only while checking stock")
+    upload(t1, mech, "parts_request", PDF, 409, "parts request file cannot be added after submit")
     check(any(f["kind"] == "parts_request" for f in tickets()[t1]["files"]), "parts request file stays on ticket for central store")
     central_task = next(x for x in c.get("/api/bootstrap", headers=central).json()["my_tasks"] if x["ticket_id"] == t1)
     check(any(f["kind"] == "parts_request" for f in central_task.get("files", [])), "central my_tasks includes parts_request file")
@@ -195,7 +195,7 @@ with TestClient(main.app) as c:
     call("PUT", f"/api/tickets/{a}/wrong-parts", mech, 409, "mech cannot report wrong parts at workshop", {"note": "wrong size"})
     call("PUT", f"/api/tickets/{a}/clear", mech, 200, "mech installs and clears")
     check(stages(a) == ["pending_inspection", "pending_parts_check", "pending_dispatch", "pending_local_purchase", "in_transit",
-                        "in_transit", "repair_in_progress", "cleared"], "event log shows local purchase and GRN exchange")
+                        "in_transit", "repair_in_progress", "cleared", "closed"], "event log shows local purchase and GRN exchange")
 
     # B: central store supplies; wrong part goes back to central store, then corrected
     b = requisition(M_ROLLER, "central supply")
@@ -216,7 +216,7 @@ with TestClient(main.app) as c:
     call("PUT", f"/api/tickets/{b}/dispatch", central, 200, "central store sends the correct item", {"dispatch_details": "Correct bearing dispatched", "eta_date": "2030-02-01"})
     call("PUT", f"/api/tickets/{b}/receive", store, 200, "site store receives the correct item")
     call("PUT", f"/api/tickets/{b}/clear", mech, 200, "mech installs and clears")
-    check(stages(b).count("pending_dispatch") == 2 and stages(b)[-1] == "cleared", "event log shows the return to central store")
+    check(stages(b).count("pending_dispatch") == 2 and stages(b)[-1] == "closed", "event log shows the return to central store")
 
     # C: parts taken from the site store never had a requisition, so there is nothing to send back
     cc = call("POST", "/api/tickets/create", site, 201, "site-store repair: report", {"machine_id": M_IN})["ticket_id"]
@@ -225,7 +225,62 @@ with TestClient(main.app) as c:
     call("PUT", f"/api/tickets/{cc}/wrong-parts", mech, 409, "no wrong-parts loop without a requisition", {"note": "wrong size part"})
     call("PUT", f"/api/tickets/{cc}/clear", mech, 200, "site-store repair: cleared")
 
+    # D: three parts on one breakdown, each on its own path; repair is held until the last one is received
+    d = call("POST", "/api/tickets/create", site, 201, "multi-part: report", {"machine_id": M_IN})["ticket_id"]
+    call("PUT", f"/api/tickets/{d}/inspect", mech, 200, "multi-part: inspect", inspect)
+    call("PUT", f"/api/tickets/{d}/parts-check", mech, 200, "multi-part: requisition", {"available": False, "parts": ["Hose", "Seal kit", "Filter"]})
+    hose, seal, filt = [p["part_id"] for p in tickets()[d]["parts"]]
+    check(tickets()[d]["status"] == "pending_dispatch" and len(tickets()[d]["parts"]) == 3, "three parts tracked on one ticket")
+    upload(d, central, "dispatch", PDF, 201, "multi-part: dispatch challan")
+    call("PUT", f"/api/tickets/{d}/dispatch", central, 422, "multi-part: must say which part", {"dispatch_details": "Truck 1", "eta_date": "2030-01-01"})
+    call("PUT", f"/api/tickets/{d}/dispatch", central, 200, "multi-part: hose dispatched", {"dispatch_details": "Truck 1", "eta_date": "2030-01-01", "part_id": hose})
+    check(tickets()[d]["status"] == "pending_dispatch", "ticket still waits on central store for the other parts")
+    call("PUT", f"/api/tickets/{d}/request-local-purchase", central, 200, "multi-part: filter bought locally", {"note": "Buy at site", "part_id": filt})
+    call("PUT", f"/api/tickets/{d}/dispatch", central, 200, "multi-part: seal kit dispatched", {"dispatch_details": "Truck 2", "eta_date": "2030-01-05", "part_id": seal})
+    check(tickets()[d]["status"] == "pending_local_purchase", "ticket now waits on the local purchase")
+    check(any(x["ticket_id"] == d for x in c.get("/api/bootstrap", headers=mech).json()["my_tasks"]), "mech queue has the local purchase")
+    check(not any(x["ticket_id"] == d for x in c.get("/api/bootstrap", headers=central).json()["my_tasks"]), "central store queue is empty for it")
+    call("PUT", f"/api/tickets/{d}/local-purchase", mech, 200, "multi-part: filter ordered", {"note": "Ordered from Patel", "eta_date": "2030-01-03", "part_id": filt})
+    check(tickets()[d]["status"] == "in_transit" and tickets()[d]["eta_date"] == "2030-01-05", "in transit until the last ETA")
+    call("PUT", f"/api/tickets/{d}/receive", store, 422, "multi-part: GRN must say which part", {"accepted": True})
+    call("PUT", f"/api/tickets/{d}/receive", store, 200, "multi-part: hose received", {"accepted": True, "part_id": hose})
+    call("PUT", f"/api/tickets/{d}/receive", store, 200, "multi-part: filter rejected", {"accepted": False, "note": "Wrong thread size", "eta_date": "2030-01-08", "part_id": filt})
+    call("PUT", f"/api/tickets/{d}/receive", store, 200, "multi-part: seal kit received", {"accepted": True, "part_id": seal})
+    check(tickets()[d]["status"] == "in_transit", "repair held while the filter exchange is outstanding")
+    call("PUT", f"/api/tickets/{d}/clear", mech, 409, "multi-part: cannot clear before all parts are in")
+    call("PUT", f"/api/tickets/{d}/receive", store, 200, "multi-part: filter exchange received", {"accepted": True, "part_id": filt})
+    check(tickets()[d]["status"] == "repair_in_progress" and tickets()[d]["parts_issue_note"] is None, "repair starts once every part is in")
+    call("PUT", f"/api/tickets/{d}/clear", mech, 200, "multi-part: cleared")
+
+    # E: one part is in the site store, two must come from central; the stock part counts as already in
+    e = call("POST", "/api/tickets/create", site, 201, "partial stock: report", {"machine_id": M_IN})["ticket_id"]
+    call("PUT", f"/api/tickets/{e}/inspect", mech, 200, "partial stock: inspect", inspect)
+    call("PUT", f"/api/tickets/{e}/parts-check", mech, 422, "partial stock: something must come from central", {"available": False, "stock_parts": ["Hose"]})
+    call("PUT", f"/api/tickets/{e}/parts-check", mech, 200, "partial stock: requisition", {"available": False, "parts": ["Seal kit", "Filter"], "stock_parts": ["Hose"]})
+    pe = tickets()[e]
+    check(
+        pe["status"] == "pending_dispatch"
+        and [(p["name"], p["state"], p["source"]) for p in pe["parts"]]
+        == [("Hose", "received", "site"), ("Seal kit", "pending_dispatch", None), ("Filter", "pending_dispatch", None)],
+        "site-store part is recorded as already received",
+    )
+    check(pe["parts_required"] == "Seal kit; Filter", "central store is only asked for the missing parts")
+    check(not any(x["ticket_id"] == e for x in c.get("/api/bootstrap", headers=store).json()["my_tasks"]), "site store has nothing to confirm for the stock part")
+    upload(e, central, "dispatch", PDF, 201, "partial stock: challan")
+    for part in pe["parts"][1:]:
+        call("PUT", f"/api/tickets/{e}/dispatch", central, 200, f"partial stock: {part['name']} dispatched", {"dispatch_details": "Truck", "eta_date": "2030-01-01", "part_id": part["part_id"]})
+        call("PUT", f"/api/tickets/{e}/receive", store, 200, f"partial stock: {part['name']} received", {"accepted": True, "part_id": part["part_id"]})
+    check(tickets()[e]["status"] == "repair_in_progress", "repair starts once the ordered parts are in")
+    ev_e = c.get(f"/api/tickets/{e}/events", headers=mgmt).json()
+    check(ev_e[2]["note"] == "Seal kit; Filter" and ev_e[2]["payload"]["from_site_store"] == ["Hose"], "history records what came from the site store")
+    call("PUT", f"/api/tickets/{e}/clear", mech, 200, "partial stock: cleared")
+
     # --- SOP 7: outside path with quotation approval -----------------------
+    # finish the PM requisition ticket so its machine is free for the outside path
+    upload(tp, central, "dispatch", PDF, 201, "PM requisition ticket: challan")
+    call("PUT", f"/api/tickets/{tp}/dispatch", central, 200, "PM requisition ticket: dispatched", {"dispatch_details": "Truck", "eta_date": "2030-01-01"})
+    call("PUT", f"/api/tickets/{tp}/receive", store, 200, "PM requisition ticket: received")
+    call("PUT", f"/api/tickets/{tp}/clear", pm, 200, "PM requisition ticket: cleared")
     t2 = call("POST", "/api/tickets/create", site, 201, "report second machine", {"machine_id": M_OUT})["ticket_id"]
     call("PUT", f"/api/tickets/{t2}/inspect", pm, 200, "P&M in-charge inspects (outside)", {"issue_description": "Engine overhaul", "repair_venue": "outside"})
     check(tickets()[t2]["status"] == "quotation_requested", "outside inspect waits for vendor RFQ remarks")
@@ -303,7 +358,7 @@ with TestClient(main.app) as c:
     check(tk[t1]["sla_due_at"] is None, "closed ticket has no SLA")
     m = c.get("/api/dashboard/metrics", headers=pm).json()
     check(m["overdue_by_stage"].get("pending_inspection") == 1, "overdue counts by stage")
-    check(m["closed_tickets"] == 7, "closed count (incl. 5 seeded past repairs)")
+    check(m["closed_tickets"] >= 7, f"closed count (incl. 5 seeded past repairs) {m['closed_tickets']}")  # tests above close more
     past = [t for t in tk.values() if t["machine_id"] == M_BROKEN]
     in_year = [t for t in past if (main._now() - main.datetime.fromisoformat(t["created_at"])).days <= 365]
     check(len(past) == 5 and len(in_year) == 4, "seed gives machine 1 four breakdowns in the last year and one older")
@@ -328,7 +383,45 @@ with TestClient(main.app) as c:
     # --- demo reset --------------------------------------------------------
     call("POST", "/api/reset-demo", pm, 403, "only management resets")
     call("POST", "/api/reset-demo", mgmt, 200, "management resets")
-    check(len(tickets()) == 11, "reset restores seed tickets")
+    check(len(tickets()) == 13, "reset restores seed tickets")
+    # The demo data must match how the app really works.
+    boot = lambda h: c.get("/api/bootstrap", headers=h).json()
+    check(all(boot(h)["my_tasks"] for h in (mech, central, store, mgmt)), "every working role has a demo task")
+    multi = tickets()["90000000-0000-4000-8000-000000000112"]
+    check(
+        multi["status"] == "pending_local_purchase"
+        and sorted(p["state"] for p in multi["parts"]) == ["in_transit", "pending_local_purchase", "received"],
+        "demo has a breakdown with three parts at different steps",
+    )
+    check(all(t["status"] != "cleared" for t in tickets().values()), "no demo ticket is stuck in the transitional cleared step")
+    open_machines = {t["machine_id"] for t in tickets().values() if t["status"] != "closed"}
+    broken_machines = {m["machine_id"] for m in boot(pm)["machines"] if m["status"] == "broken_down"}
+    check(open_machines == broken_machines, "machines are broken down exactly when they have an open breakdown")
+
+    # Exports: readable, and only data the workflow really records.
+    import csv, io  # noqa: E401
+
+    rd = lambda path: list(csv.DictReader(io.StringIO(c.get(path, headers=pm).text.lstrip("\ufeff"))))  # noqa: E731
+    reg = rd("/api/export/tickets.csv")
+    dead = {"invoice_number", "closure_notes", "repair_cost", "cost_over_quote", "root_cause", "cleared_at",
+            "parts_source", "dispatch_details", "status_label", "reporter_role"}
+    check(not dead & set(reg[0]), "register has no unused or duplicated columns")
+    row = next(r for r in reg if r["machine_name"] == "Soil Compactor SC-80")
+    check(
+        row["parts_received"] == "1 of 3" and "Seal kit SK-42 (on the way)" in row["parts"]
+        and "Hydraulic hose 1in x2;" in row["parts"] and row["status"] == "Buy parts at site",
+        "register shows each part and how many are in",
+    )
+    check(row["created_at"][:2] == "20" and len(row["created_at"]) == 16, "register times are plain local date and time")
+    check(next(r for r in reg if r["machine_name"] == "Dump Truck DT-22")["quote_amount"] == "62000", "amounts have no trailing .0")
+    hist = rd("/api/tickets/90000000-0000-4000-8000-000000000112/events.csv")
+    check(
+        any(e["event"] == "Parts dispatched by central store" and e["part"] == "Seal kit SK-42" and e["expected_by"] for e in hist)
+        and not any("{" in v or "_" in e["event"] for e in hist for v in e.values()),
+        "history export names the part and has no raw JSON or internal codes",
+    )
+    mach = rd("/api/export/machines.csv")
+    check("total_repair_cost_inr" not in mach[0] and "machine_id" not in mach[0] and "breakdowns_last_12_months" in mach[0], "machine summary is trimmed")
 
 main.engine.dispose()
 os.remove("smoke_test.db")

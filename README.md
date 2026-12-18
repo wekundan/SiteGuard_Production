@@ -11,9 +11,14 @@ FastAPI + Postgres + single-page mobile web app that follows the plant breakdown
 A machine can be reported again once its previous breakdown is cleared, even if the register entry is still open.
 Every status change is recorded in `ticket_events` (who, when, from, to, note); the Board tab shows the history.
 
-## UI polish (no workflow change)
-Single typeface, calmer header, larger touch targets, keyboard focus rings, password show/hide, error toasts for downloads/attachments (these previously failed silently),
-clearer labels ("My tasks", "All breakdowns", "Overview", "Sign in/out"). Status keys and stages are unchanged; labels live in `STAGE_LABELS` (main.py) and `STATUS` (index.html).
+## Several parts on one breakdown
+
+The mechanical team lists the parts at the stock check (one per line). Each part is tracked on its own in
+`ticket_parts` (central dispatch or local purchase, GRN at the site store, wrong-part loop). The ticket shows
+the earliest step any outstanding part is at ("Awaiting central store · 1 of 3 in") and moves to repair only when
+every part is received. Each role's queue shows the tickets that have a part waiting on them. Dispatch, local
+purchase and GRN endpoints take an optional `part_id` (required only when more than one part is at that step).
+Existing tickets in the parts phase get one part row on startup.
 
 ## Task card feedback (UI build 3.4.0)
 - A step progress bar on each card shows where the breakdown is and what comes next.

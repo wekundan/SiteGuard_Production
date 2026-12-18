@@ -136,9 +136,11 @@ ALLOWED_TRANSITIONS = {
     S.QUOTATION_REQUESTED: {S.PENDING_QUOTATION},
     S.PENDING_QUOTATION: {S.PENDING_APPROVAL},
     S.PENDING_PARTS_CHECK: {S.REPAIR_IN_PROGRESS, S.PENDING_DISPATCH},
-    S.PENDING_DISPATCH: {S.IN_TRANSIT, S.PENDING_LOCAL_PURCHASE},  # supply it, or ask site to buy locally
-    S.PENDING_LOCAL_PURCHASE: {S.IN_TRANSIT},  # mechanical team confirms the local order
-    S.IN_TRANSIT: {S.REPAIR_IN_PROGRESS, S.PENDING_DISPATCH, S.IN_TRANSIT},  # GRN OK, or wrong parts at receipt
+    # Parts phase: each part moves on its own; the ticket shows the earliest step any outstanding part is at
+    # (see parts_headline) and moves to repair once every part is received.
+    S.PENDING_DISPATCH: {S.PENDING_DISPATCH, S.IN_TRANSIT, S.PENDING_LOCAL_PURCHASE, S.REPAIR_IN_PROGRESS},
+    S.PENDING_LOCAL_PURCHASE: {S.PENDING_LOCAL_PURCHASE, S.IN_TRANSIT, S.PENDING_DISPATCH, S.REPAIR_IN_PROGRESS},
+    S.IN_TRANSIT: {S.IN_TRANSIT, S.PENDING_DISPATCH, S.PENDING_LOCAL_PURCHASE, S.REPAIR_IN_PROGRESS},
     S.PENDING_APPROVAL: {S.PENDING_VENDOR_DISPATCH, S.QUOTATION_REQUESTED, S.PENDING_QUOTATION},  # approve / reject
     S.PENDING_VENDOR_DISPATCH: {S.VENDOR_REPAIR_IN_PROGRESS},
     S.VENDOR_REPAIR_IN_PROGRESS: {S.CLEARED},
@@ -326,6 +328,33 @@ class Ticket(Base):
     machine: Mapped["Machine"] = relationship("Machine")
     reporter: Mapped["User"] = relationship("User", foreign_keys=[reported_by])
     files: Mapped[List["TicketFile"]] = relationship("TicketFile", order_by="TicketFile.uploaded_at")
+    parts: Mapped[List["TicketPart"]] = relationship(
+        "TicketPart", order_by="TicketPart.part_id", cascade="all, delete-orphan"
+    )
+
+
+PART_RECEIVED = "received"
+# A part is always at one of the three supply steps (named like the ticket statuses they roll up into) or received.
+PART_STATES = ("pending_dispatch", "pending_local_purchase", "in_transit", PART_RECEIVED)
+
+
+class TicketPart(Base):
+    """One spare part on an in-house breakdown, with its own supply path (central / local) and state."""
+
+    __tablename__ = "ticket_parts"
+
+    part_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ticket_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tickets.ticket_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(String(30), nullable=False, default="pending_dispatch")
+    source: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # "central" | "local"
+    dispatch_details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    eta_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    issue_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # wrong/defective at GRN, until resolved
+    issue_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    received_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 class TicketFile(Base):
@@ -468,28 +497,38 @@ def seed_initial_data(db: Session) -> None:
         Machine(machine_id=_m(6), name="Vibro Roller VR-210", location="Site A - Embankment", status=A),
         Machine(machine_id=_m(7), name="Concrete Boom Placer BP-42", location="Site B - Podium Slab", status=A),
         Machine(machine_id=_m(8), name="Wheel Loader WL-950", location="Site A - Stockpile", status=A),
+        Machine(machine_id=_m(9), name="Soil Compactor SC-80", location="Site B - Foundation Pit", status=B),
+        Machine(machine_id=_m(10), name="Dump Truck DT-22", location="Site A - Haul Road", status=B),
     ]
 
-    tickets, events = [], []
+    tickets, events, files = [], [], []
+    PDF_DEMO = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 120]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
+    PNG_DEMO = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 
-    def add(n: int, machine: int, status_: TicketStatus, steps, **fields):
-        """steps: [(actor, to_status, hours_ago)] oldest first; first step is the report."""
+    def add(n: int, machine: int, status_: TicketStatus, steps, parts=(), attach=(), **fields):
+        """steps: [(actor, to_status, hours_ago[, note[, payload[, (event_type, phase, tone)]]])] oldest first;
+        the first step is the report. parts: [TicketPart]; attach: [(kind, filename, content_type, data, uploader, hours_ago)]."""
         tid = f"90000000-0000-4000-8000-{n:012d}"
         prev = None
-        for actor, to, hrs in steps:
-            events.append(TicketEvent(ticket_id=tid, actor_id=actor, from_status=prev, to_status=to, created_at=ago(hours=hrs)))
-            prev = to
-        tickets.append(
-            Ticket(
-                ticket_id=tid,
-                machine_id=_m(machine),
-                reported_by=steps[0][0],
-                status=status_,
-                created_at=ago(hours=steps[0][2]),
-                stage_entered_at=ago(hours=steps[-1][2]),
-                **fields,
+        for actor, to, hrs, *extra in steps:
+            note, payload, kind = (list(extra) + [None, None, None])[:3]
+            ev = TicketEvent(
+                ticket_id=tid, actor_id=actor, from_status=prev, to_status=to, created_at=ago(hours=hrs),
+                note=note, payload=json.dumps(payload, default=str) if payload else None,
             )
-        )
+            if kind:
+                ev.event_type, ev.phase, ev.tone = kind
+            events.append(ev)
+            prev = to
+        row = dict(ticket_id=tid, machine_id=_m(machine), reported_by=steps[0][0], status=status_,
+                   created_at=ago(hours=steps[0][2]), stage_entered_at=ago(hours=steps[-1][2]))
+        row.update(fields)  # a ticket can override when it entered its current stage
+        t = Ticket(**row)
+        t.parts = list(parts)
+        tickets.append(t)
+        for kind, filename, ctype, data, who, hrs in attach:
+            files.append(TicketFile(ticket_id=tid, kind=kind, filename=filename, content_type=ctype, size=len(data),
+                                    data=data, uploaded_by=who, uploaded_at=ago(hours=hrs)))
 
     PI, PPC, PD = "pending_inspection", "pending_parts_check", "pending_dispatch"
     QR, PQ, PA, PVD, RIP, CL = (
@@ -502,40 +541,110 @@ def seed_initial_data(db: Session) -> None:
     )
     add(101, 1, S.PENDING_INSPECTION, [(U_SITE, PI, 3.3)])  # overdue
     add(102, 2, S.PENDING_INSPECTION, [(U_SITE, PI, 0.7)])
+    PLP, IT = "pending_local_purchase", "in_transit"
+    tomorrow, in5 = date.today() + timedelta(days=1), date.today() + timedelta(days=5)
+    IN_HOUSE_NOTE, OUTSIDE_NOTE = {"venue": "in_house"}, {"venue": "outside"}
+    K_DISPATCHED = ("parts.dispatched", "parts", "success")
+    K_LOCAL_ASKED = ("parts.local_purchase_requested", "parts", "pending")
+    K_RECEIVED = ("parts.received", "parts", "success")
+
+    # 103: one part waiting on the central store (central store's task)
     add(
         103, 3, S.PENDING_DISPATCH,
-        [(U_DEO, PI, 7), (U_MECH, PPC, 6.5), (U_MECH, PD, 5)],
+        [(U_DEO, PI, 7), (U_MECH, PPC, 6.5, "Main planetary drum gearbox bearing seized.", IN_HOUSE_NOTE),
+         (U_MECH, PD, 5, "OEM planetary gearbox bearing assembly x1 (not in site store)")],
+        parts=[TicketPart(name="OEM planetary gearbox bearing assembly x1 (not in site store)", state="pending_dispatch")],
+        attach=[("parts_request", "bearing-label.png", "image/png", PNG_DEMO, U_MECH, 5)],
         issue_description="Main planetary drum gearbox bearing seized.",
         repair_venue=RepairVenue.IN_HOUSE,
         parts_required="OEM planetary gearbox bearing assembly x1 (not in site store)",
         requisition_by=U_MECH,
         inspected_at=ago(hours=6.5),
     )
+    # 104: outside repair, quote approved, machine still to be sent to the vendor
     add(
         104, 4, S.PENDING_VENDOR_DISPATCH,
-        [(U_SITE, PI, 10), (U_PM, QR, 9.5), (U_PM, PQ, 9), (U_PM, PA, 3), (U_MGMT, PVD, 2)],
+        [(U_SITE, PI, 10), (U_PM, QR, 9.5, "Stabiliser hydraulic cylinder leaking; seals and rod damaged.", OUTSIDE_NOTE),
+         (U_PM, PQ, 9, "Asked Shree Hydraulics and one other vendor for quotes."),
+         (U_PM, PA, 3, "Rebuild cylinder, new seal kit, 5 working days"),
+         (U_MGMT, PVD, 2, "Approved. Go ahead with Shree Hydraulics.")],
+        attach=[("quotation", "shree-hydraulics-quote.pdf", "application/pdf", PDF_DEMO, U_PM, 3)],
         issue_description="Stabiliser hydraulic cylinder leaking; seals and rod damaged.",
         repair_venue=RepairVenue.OUTSIDE,
         vendor_name="Shree Hydraulics, Pune",
         quote_amount=48500.0,
         quote_details="Rebuild cylinder, new seal kit, 5 working days",
-        eta_date=date.today() + timedelta(days=5),
+        approval_note="Approved. Go ahead with Shree Hydraulics.",
+        eta_date=in5,
         inspected_at=ago(hours=9),
     )
+    # 105: parts were in the site store, repair under way (mechanical team's task)
     add(
         105, 5, S.REPAIR_IN_PROGRESS,
-        [(U_SITE, PI, 14), (U_MECH, PPC, 13), (U_MECH, RIP, 12)],
+        [(U_SITE, PI, 14), (U_MECH, PPC, 13, "Tandem drive chain snapped; link kit in site store.", IN_HOUSE_NOTE),
+         (U_MECH, RIP, 12)],
         issue_description="Tandem drive chain snapped; link kit in site store.",
         repair_venue=RepairVenue.IN_HOUSE,
         inspected_at=ago(hours=13),
     )
+    # 106: repaired from site stock and already closed (machine is back in service)
     add(
-        106, 6, S.CLEARED,
-        [(U_SITE, PI, 28), (U_MECH, PPC, 27), (U_MECH, RIP, 26), (U_MECH, CL, 20)],
+        106, 6, S.CLOSED,
+        [(U_SITE, PI, 28), (U_MECH, PPC, 27, "Alternator belt tensioner pulley failed.", IN_HOUSE_NOTE),
+         (U_MECH, RIP, 26), (U_MECH, CL, 20),
+         (U_MECH, "closed", 20, "Alternator belt tensioner pulley failed; replaced from site store.")],
         issue_description="Alternator belt tensioner pulley failed; replaced from site store.",
         repair_venue=RepairVenue.IN_HOUSE,
+        root_cause="Alternator belt tensioner pulley failed; replaced from site store.",
+        repair_cost=1800.0,
         inspected_at=ago(hours=27),
         cleared_at=ago(hours=20),
+        closed_at=ago(hours=20),
+    )
+    # 112: three parts, each on its own path. Hose received, seal kit on its way from central,
+    # filter to be bought locally. Repair is held until all three are in (mechanical team's task now).
+    hose_n, seal_n, filt_n = "Hydraulic hose 1in x2", "Seal kit SK-42", "Return filter RF-9"
+    add(
+        112, 9, S.PENDING_LOCAL_PURCHASE,
+        [(U_SITE, PI, 30), (U_MECH, PPC, 29, "Hydraulic pump leaking and return line damaged.", IN_HOUSE_NOTE),
+         (U_MECH, PD, 28, f"{hose_n}; {seal_n}; {filt_n}", {"parts": [hose_n, seal_n, filt_n]}),
+         (U_CENTRAL, PD, 22, "Blue Dart AWB 4412", {"eta_date": tomorrow, "part": hose_n}, K_DISPATCHED),
+         (U_CENTRAL, PD, 20, "Not in central stock. Please buy at site.", {"part": filt_n}, K_LOCAL_ASKED),
+         (U_CENTRAL, PLP, 16, "Blue Dart AWB 4430", {"eta_date": tomorrow, "part": seal_n}, K_DISPATCHED),
+         (U_STORE, PLP, 6, "GRN-2231", {"part": hose_n}, K_RECEIVED)],
+        parts=[
+            TicketPart(name=hose_n, state="received", source="central", dispatch_details="Blue Dart AWB 4412", received_note="GRN-2231"),
+            TicketPart(name=seal_n, state="in_transit", source="central", dispatch_details="Blue Dart AWB 4430", eta_date=tomorrow),
+            TicketPart(name=filt_n, state="pending_local_purchase", source="local",
+                       dispatch_details="Central store asks site to purchase locally: Not in central stock. Please buy at site."),
+        ],
+        attach=[("parts_request", "pump-photo.png", "image/png", PNG_DEMO, U_MECH, 28),
+                ("dispatch", "challan-4412.pdf", "application/pdf", PDF_DEMO, U_CENTRAL, 22),
+                ("dispatch", "challan-4430.pdf", "application/pdf", PDF_DEMO, U_CENTRAL, 16)],
+        issue_description="Hydraulic pump leaking and return line damaged.",
+        repair_venue=RepairVenue.IN_HOUSE,
+        parts_required=f"{hose_n}; {seal_n}; {filt_n}",
+        requisition_by=U_MECH,
+        parts_source="local",
+        dispatch_details="Central store asks site to purchase locally: Not in central stock. Please buy at site.",
+        parts_received_note="GRN-2231",
+        eta_date=tomorrow,
+        inspected_at=ago(hours=29),
+        stage_entered_at=ago(hours=16),
+    )
+    # 113: outside repair, vendor quote waiting for management (management's task)
+    add(
+        113, 10, S.PENDING_APPROVAL,
+        [(U_SITE, PI, 20), (U_PM, QR, 19.5, "Turbocharger bearing failed; oil starvation suspected.", OUTSIDE_NOTE),
+         (U_PM, PQ, 18, "Asked two vendors; Turbo Care quoted lowest."),
+         (U_PM, PA, 4, "Overhaul turbocharger, new bearings and seals, 4 working days")],
+        attach=[("quotation", "turbo-care-quote.pdf", "application/pdf", PDF_DEMO, U_PM, 4)],
+        issue_description="Turbocharger bearing failed; oil starvation suspected.",
+        repair_venue=RepairVenue.OUTSIDE,
+        vendor_name="Turbo Care Services, Nashik",
+        quote_amount=62000.0,
+        quote_details="Overhaul turbocharger, new bearings and seals, 4 working days",
+        inspected_at=ago(hours=19.5),
     )
 
     # Past repairs so the dashboard's 12-month machine history has something to show (111 is older than a year).
@@ -566,6 +675,7 @@ def seed_initial_data(db: Session) -> None:
     db.add_all(tickets)
     db.flush()
     db.add_all(events)
+    db.add_all(files)
     db.commit()
 
 
@@ -739,6 +849,7 @@ async def lifespan(app: FastAPI):
     with SessionLocal() as db:
         seed_initial_data(db)
         sync_demo_passwords_if_needed(db)
+    backfill_parts()
     yield
 
 
@@ -763,24 +874,36 @@ class InspectRequest(BaseModel):
 
 class PartsCheckRequest(BaseModel):
     available: bool
-    parts_required: Optional[str] = Field(default=None, max_length=1000)
+    parts_required: Optional[str] = Field(default=None, max_length=1000)  # one part, or free text
+    parts: Optional[List[str]] = Field(default=None, max_length=20)  # parts to get from the central store
+    stock_parts: Optional[List[str]] = Field(default=None, max_length=20)  # parts taken from the site store
 
     @model_validator(mode="after")
     def need_parts_list(self) -> "PartsCheckRequest":
-        if not self.available and not (self.parts_required or "").strip():
-            raise ValueError("List the parts required when they are not in the site store.")
+        if not self.available:
+            items = [p.strip() for p in (self.parts or []) if p and p.strip()] or (
+                [self.parts_required.strip()] if (self.parts_required or "").strip() else []
+            )
+            if not items:
+                raise ValueError("List the parts required when they are not in the site store.")
+            stock = [p.strip() for p in (self.stock_parts or []) if p and p.strip()]
+            if any(len(p) > 300 for p in items + stock):
+                raise ValueError("Each part description must be 300 characters or fewer.")
+            self.parts, self.stock_parts = items, stock
         return self
 
 
 class DispatchRequest(BaseModel):
     dispatch_details: str = Field(..., min_length=2, max_length=500)
     eta_date: date
+    part_id: Optional[int] = None  # optional while only one part is waiting
 
 
 class LocalPurchaseRequest(BaseModel):
     """Central store asks the mechanical team to purchase the parts at site."""
 
     note: str = Field(..., min_length=3, max_length=500)
+    part_id: Optional[int] = None
 
 
 class LocalPurchaseOrdered(BaseModel):
@@ -788,6 +911,7 @@ class LocalPurchaseOrdered(BaseModel):
 
     note: str = Field(..., min_length=3, max_length=1000)
     eta_date: date
+    part_id: Optional[int] = None
 
 
 class WrongPartsRequest(BaseModel):
@@ -799,6 +923,7 @@ class ReceiveRequest(BaseModel):
     accepted: bool = True
     note: Optional[str] = Field(default=None, max_length=1000)  # GRN when accepted; what's wrong when rejected
     eta_date: Optional[date] = None  # expected exchange arrival (local purchase), when rejected at GRN
+    part_id: Optional[int] = None
 
     @model_validator(mode="after")
     def receipt_rules(self) -> "ReceiveRequest":
@@ -861,9 +986,23 @@ class FileInfo(BaseModel):
         return as_utc(v)
 
 
+class PartInfo(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    part_id: int
+    name: str
+    state: str
+    source: Optional[str] = None
+    dispatch_details: Optional[str] = None
+    eta_date: Optional[date] = None
+    issue_note: Optional[str] = None
+    received_note: Optional[str] = None
+
+
 class TicketResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    parts: List[PartInfo] = []
     ticket_id: str
     machine_id: str
     reported_by: str
@@ -1023,16 +1162,20 @@ def task_statuses_for_role(role: UserRole) -> list[str]:
     return [s.value for s in TASK_STATUSES_BY_ROLE.get(effective_role(role), ())]
 
 
+# Parts are acted on one by one, so a ticket with several parts can sit in several queues at once.
+PART_STATES_BY_ROLE: dict[UserRole, tuple[str, ...]] = {
+    UserRole.MECH_ENGINEER: ("pending_local_purchase",),
+    UserRole.PM_INCHARGE: ("pending_local_purchase",),
+    UserRole.SITE_STORE: ("in_transit",),
+    UserRole.CENTRAL_STORE: ("pending_dispatch",),
+}
+
+
 def ticket_in_my_queue(me: User, ticket: Ticket) -> bool:
     if ticket.status.value in task_statuses_for_role(me.role):
         return True
-    # Mech / PM who raised the requisition can add a missed parts-request photo before dispatch.
-    if (
-        effective_role(me.role) in MECH
-        and ticket.status == S.PENDING_DISPATCH
-        and ticket.requisition_by == me.user_id
-        and not any(f.kind == "parts_request" for f in ticket.files)
-    ):
+    mine = PART_STATES_BY_ROLE.get(effective_role(me.role), ())
+    if any(p.state in mine for p in ticket.parts):
         return True
     return False
 
@@ -1075,8 +1218,13 @@ def log_event(
     note: Optional[str] = None,
     payload: Optional[dict] = None,
     when: Optional[datetime] = None,
+    kind: Optional[tuple[str, str, str]] = None,  # (event_type, phase, tone); default: from the stage pair
 ) -> TicketEvent:
+    event_type, phase, tone = kind or (None, None, None)
     return TicketEvent(
+        event_type=event_type,
+        phase=phase,
+        tone=tone,
         ticket_id=ticket.ticket_id,
         actor_id=actor.user_id,
         from_status=from_status,
@@ -1115,11 +1263,99 @@ def finish(db: Session, ticket: Ticket) -> TicketResponse:
     db.commit()
     loaded = (
         db.query(Ticket)
-        .options(selectinload(Ticket.files))
+        .options(selectinload(Ticket.files), selectinload(Ticket.parts))
         .filter(Ticket.ticket_id == tid)
         .one()
     )
     return TicketResponse.model_validate(loaded)
+
+
+# ---- parts phase: per-part actions roll up into one ticket status ------------------------------------
+
+PARTS_PHASE = (S.PENDING_DISPATCH, S.PENDING_LOCAL_PURCHASE, S.IN_TRANSIT)
+
+
+def parts_headline(ticket: Ticket) -> TicketStatus:
+    """The ticket shows the earliest supply step any outstanding part is at; repair starts when none is left."""
+    outstanding = {p.state for p in ticket.parts if p.state != PART_RECEIVED}
+    return next((s for s in PARTS_PHASE if s.value in outstanding), S.REPAIR_IN_PROGRESS)
+
+
+def pick_part(ticket: Ticket, part_id: Optional[int], state_: str, busy_detail: str) -> TicketPart:
+    """The part an action is about. part_id may be left out while exactly one part is at that step."""
+    if part_id is not None:
+        part = next((p for p in ticket.parts if p.part_id == part_id), None)
+        if not part:
+            raise HTTPException(status_code=404, detail="Part not found on this ticket.")
+        if part.state != state_:
+            raise HTTPException(status_code=409, detail=busy_detail)
+        return part
+    waiting = [p for p in ticket.parts if p.state == state_]
+    if not waiting:
+        raise HTTPException(status_code=409, detail=busy_detail)
+    if len(waiting) > 1:
+        raise HTTPException(status_code=422, detail="Choose which part this is for.")
+    return waiting[0]
+
+
+def part_event(
+    db: Session,
+    ticket: Ticket,
+    actor: User,
+    part: TicketPart,
+    kind: tuple[str, str, str],
+    note: Optional[str] = None,
+    payload: Optional[dict] = None,
+) -> None:
+    """Log one per-part action and re-derive the ticket status from all its parts."""
+    before = ticket.status
+    target = parts_headline(ticket)
+    if target not in ALLOWED_TRANSITIONS[before]:
+        raise HTTPException(status_code=409, detail=f"Cannot move ticket from '{before.value}' to '{target.value}'.")
+    now = _now()
+    # Name the part in the history only when there is more than one to tell apart.
+    facts = {**({"part_id": part.part_id, "part": part.name} if len(ticket.parts) > 1 else {}), **(payload or {})}
+    db.add(log_event(ticket, actor, before.value, target.value, note, facts, now, kind=kind))
+    if target != before:  # the stage clock only restarts when the ticket really moves on
+        ticket.status = target
+        ticket.stage_entered_at = now
+    etas = [p.eta_date for p in ticket.parts if p.state == "in_transit" and p.eta_date]
+    ticket.eta_date = max(etas) if etas else None  # due when the last part is due
+    issues = [f"{p.name}: {p.issue_note}" for p in ticket.parts if p.issue_note and p.state != PART_RECEIVED]
+    ticket.parts_issue_note = "; ".join(issues) or None
+
+
+_PART_KIND = {
+    "dispatched": ("parts.dispatched", "parts", "success"),
+    "local_requested": ("parts.local_purchase_requested", "parts", "pending"),
+    "ordered_locally": ("parts.ordered_locally", "parts", "success"),
+    "received": ("parts.received", "parts", "success"),
+    "wrong_returned": ("parts.wrong_returned", "parts", "problem"),
+    "wrong_exchange": ("parts.wrong_exchange", "parts", "problem"),
+}
+
+
+def backfill_parts() -> None:
+    """Tickets created before per-part tracking get one part row that mirrors their ticket-level fields."""
+    if not inspect(engine).has_table("ticket_parts"):
+        return
+    with SessionLocal() as db:
+        for t in db.query(Ticket).options(selectinload(Ticket.parts)).filter(Ticket.status.in_(PARTS_PHASE)).all():
+            if t.parts:
+                continue
+            db.add(
+                TicketPart(
+                    ticket_id=t.ticket_id,
+                    name=t.parts_required or "Spare parts",
+                    state=t.status.value,
+                    source=t.parts_source,
+                    dispatch_details=t.dispatch_details,
+                    eta_date=t.eta_date,
+                    issue_note=t.parts_issue_note,
+                    issue_at=t.stage_entered_at if t.parts_issue_note else None,
+                )
+            )
+        db.commit()
 
 
 def close_cleared(db: Session, ticket: Ticket, actor: User) -> None:
@@ -1161,7 +1397,7 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict:
 def get_bootstrap_data(me: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
     """Current user, machines and all tickets (one call keeps every device in sync)."""
     machines = db.query(Machine).all()
-    tickets = db.query(Ticket).options(selectinload(Ticket.files)).order_by(Ticket.created_at.desc()).all()
+    tickets = db.query(Ticket).options(selectinload(Ticket.files), selectinload(Ticket.parts)).order_by(Ticket.created_at.desc()).all()
     ticket_payloads = [TicketResponse.model_validate(t).model_dump(mode="json") for t in tickets]
     queue = set(task_statuses_for_role(me.role))
     my_tasks = [p for t, p in zip(tickets, ticket_payloads) if ticket_in_my_queue(me, t)]
@@ -1243,10 +1479,18 @@ def parts_check(
     if payload.available:
         move_ticket(db, ticket, S.REPAIR_IN_PROGRESS, actor)
     else:
-        parts = payload.parts_required.strip()
-        move_ticket(db, ticket, S.PENDING_DISPATCH, actor, note=parts)
-        ticket.parts_required = parts
+        items, stock = payload.parts or [], payload.stock_parts or []
+        summary = "; ".join(items)  # what the central store is asked for
+        facts = {**({"parts": items} if len(items) > 1 else {}), **({"from_site_store": stock} if stock else {})}
+        move_ticket(db, ticket, S.PENDING_DISPATCH, actor, note=summary, payload=facts or None)
+        ticket.parts_required = summary
         ticket.requisition_by = actor.user_id
+        for name in stock:  # the mechanical team's word is enough: these count as already in
+            ticket.parts.append(
+                TicketPart(name=name, state=PART_RECEIVED, source="site", received_note="Taken from site store")
+            )
+        for name in items:
+            ticket.parts.append(TicketPart(name=name, state=S.PENDING_DISPATCH.value))
     return finish(db, ticket)
 
 
@@ -1259,13 +1503,12 @@ def dispatch_spares(
     db: Session = Depends(get_db),
 ) -> TicketResponse:
     ticket = get_ticket(db, ticket_id)
-    if ticket.status != S.PENDING_DISPATCH:
-        raise HTTPException(status_code=409, detail="This ticket is not waiting on the central store.")
+    part = pick_part(ticket, payload.part_id, "pending_dispatch", "This ticket is not waiting on the central store.")
     dispatch_files = db.query(TicketFile).filter(TicketFile.ticket_id == ticket_id, TicketFile.kind == "dispatch")
-    if REQUIRE_DISPATCH_DOCS and ticket.status == S.PENDING_DISPATCH and not dispatch_files.count():
+    if REQUIRE_DISPATCH_DOCS and not dispatch_files.count():
         raise HTTPException(status_code=422, detail="Attach the dispatch documents (PDF) before confirming dispatch.")
-    if ticket.parts_issue_note and ticket.parts_source == "central":
-        since = ticket.stage_entered_at
+    if part.issue_note and part.source == "central":
+        since = part.issue_at or ticket.stage_entered_at
         if not dispatch_files.filter(TicketFile.uploaded_at >= since).count():
             raise HTTPException(
                 status_code=422,
@@ -1276,10 +1519,10 @@ def dispatch_spares(
         if raiser:
             ticket.requisition_by = raiser
     details = payload.dispatch_details.strip()
-    move_ticket(db, ticket, S.IN_TRANSIT, actor, note=details, payload={"eta_date": payload.eta_date.isoformat()})
+    part.state, part.source, part.dispatch_details, part.eta_date = "in_transit", "central", details, payload.eta_date
+    part_event(db, ticket, actor, part, _PART_KIND["dispatched"], note=details, payload={"eta_date": payload.eta_date.isoformat()})
     ticket.dispatch_details = details
     ticket.parts_source = "central"
-    ticket.eta_date = payload.eta_date
     return finish(db, ticket)
 
 
@@ -1292,11 +1535,12 @@ def request_local_purchase(
     db: Session = Depends(get_db),
 ) -> TicketResponse:
     ticket = get_ticket(db, ticket_id)
-    if ticket.status != S.PENDING_DISPATCH:
-        raise HTTPException(status_code=409, detail="This ticket is not waiting on the central store.")
+    part = pick_part(ticket, payload.part_id, "pending_dispatch", "This ticket is not waiting on the central store.")
     note = payload.note.strip()
-    move_ticket(db, ticket, S.PENDING_LOCAL_PURCHASE, actor, note=note)
-    ticket.dispatch_details = f"Central store asks site to purchase locally: {note}"  # shown to the mechanical team
+    part.state, part.source = "pending_local_purchase", "local"
+    part.dispatch_details = f"Central store asks site to purchase locally: {note}"  # shown to the mechanical team
+    part_event(db, ticket, actor, part, _PART_KIND["local_requested"], note=note)
+    ticket.dispatch_details = part.dispatch_details
     ticket.parts_source = "local"
     return finish(db, ticket)
 
@@ -1310,13 +1554,16 @@ def confirm_local_purchase(
     db: Session = Depends(get_db),
 ) -> TicketResponse:
     ticket = get_ticket(db, ticket_id)
-    if ticket.status != S.PENDING_LOCAL_PURCHASE:
-        raise HTTPException(status_code=409, detail="The central store has not asked for a local purchase on this ticket.")
+    part = pick_part(
+        ticket, payload.part_id, "pending_local_purchase",
+        "The central store has not asked for a local purchase on this ticket.",
+    )
     note = payload.note.strip()
-    move_ticket(db, ticket, S.IN_TRANSIT, actor, note=note, payload={"eta_date": payload.eta_date.isoformat()})
-    ticket.dispatch_details = f"Ordered locally: {note}"
+    part.state, part.source, part.eta_date = "in_transit", "local", payload.eta_date
+    part.dispatch_details = f"Ordered locally: {note}"
+    part_event(db, ticket, actor, part, _PART_KIND["ordered_locally"], note=note, payload={"eta_date": payload.eta_date.isoformat()})
+    ticket.dispatch_details = part.dispatch_details
     ticket.parts_source = "local"
-    ticket.eta_date = payload.eta_date
     return finish(db, ticket)
 
 
@@ -1329,33 +1576,30 @@ def receive_spares(
     db: Session = Depends(get_db),
 ) -> TicketResponse:
     ticket = get_ticket(db, ticket_id)
-    if ticket.status != S.IN_TRANSIT:
-        raise HTTPException(status_code=409, detail="This ticket is not awaiting spare receipt.")
     body = payload or ReceiveRequest()
+    part = pick_part(ticket, body.part_id, "in_transit", "This ticket is not awaiting spare receipt.")
     if not body.accepted:
-        if ticket.parts_source not in ("central", "local"):
+        if part.source not in ("central", "local"):
             raise HTTPException(
                 status_code=409,
                 detail="This delivery did not come from a central or local requisition.",
             )
         note = body.note.strip()
-        target = S.PENDING_DISPATCH if ticket.parts_source == "central" else S.IN_TRANSIT
-        move_ticket(
-            db,
-            ticket,
-            target,
-            actor,
+        back_to_central = part.source == "central"
+        part.state = "pending_dispatch" if back_to_central else "in_transit"
+        part.issue_note, part.issue_at = note, _now()
+        part.eta_date = None if back_to_central else body.eta_date
+        part_event(
+            db, ticket, actor, part,
+            _PART_KIND["wrong_returned" if back_to_central else "wrong_exchange"],
             note=note,
-            payload={"eta_date": body.eta_date.isoformat()} if body.eta_date and target == S.IN_TRANSIT else None,
+            payload={"eta_date": body.eta_date.isoformat()} if body.eta_date and not back_to_central else None,
         )
-        ticket.parts_issue_note = note
-        ticket.eta_date = body.eta_date if target == S.IN_TRANSIT else None
         ticket.parts_received_note = None
         return finish(db, ticket)
     receipt = body.note or "Received at site"
-    move_ticket(db, ticket, S.REPAIR_IN_PROGRESS, actor, note=receipt)
-    ticket.eta_date = None
-    ticket.parts_issue_note = None
+    part.state, part.eta_date, part.issue_note, part.received_note = PART_RECEIVED, None, None, receipt
+    part_event(db, ticket, actor, part, _PART_KIND["received"], note=receipt)
     ticket.parts_received_note = receipt
     return finish(db, ticket)
 
@@ -1580,14 +1824,10 @@ def assert_may_manage_file_kind(user: User, ticket: Ticket, kind: FileKind) -> N
     elif kind == FileKind.PARTS_REQUEST:
         if effective_role(user.role) not in MECH:
             raise HTTPException(status_code=403, detail="Your role cannot do this action.")
-        if ticket.status == S.PENDING_PARTS_CHECK:
-            pass
-        elif ticket.status == S.PENDING_DISPATCH and ticket.parts_required:
-            pass  # ponytail: backfill if the UI missed uploading before send
-        else:
+        if ticket.status != S.PENDING_PARTS_CHECK:
             raise HTTPException(
                 status_code=409,
-                detail="Parts request photos can be added while checking stock or before central store dispatches.",
+                detail="Parts request photos can only be attached while submitting the stock check.",
             )
     elif kind == FileKind.DISPATCH:
         if effective_role(user.role) != UserRole.CENTRAL_STORE:
@@ -1696,14 +1936,54 @@ def _csv_response(filename: str, header: list[str], rows: list[list]) -> Respons
 
 
 def _iso_dt(v: Optional[datetime]) -> str:
-    return as_utc(v).isoformat() if v else ""
+    """Exports show site-local time (IST by default) as 'YYYY-MM-DD HH:MM', which Excel reads as a date."""
+    return as_utc(v).astimezone(SITE_TZ).strftime("%Y-%m-%d %H:%M") if v else ""
+
+
+def _num(v: Optional[float]):
+    """Amounts without a trailing '.0' (62000 not 62000.0)."""
+    if v is None:
+        return ""
+    return int(v) if float(v).is_integer() else round(float(v), 2)
+
+
+# Readable names for the history export (the screen builds its own wording from the same codes).
+_EVENT_TITLES = {
+    "breakdown.reported": "Breakdown reported",
+    "inspection.completed_in_house": "Inspection done - repair on site",
+    "inspection.completed_outside": "Inspection done - repair at vendor",
+    "quotation.remark_added": "Remark added to quote request",
+    "quotation.requested": "Quote requested from vendor",
+    "quotation.submitted": "Quote submitted for approval",
+    "quotation.approved": "Quote approved",
+    "quotation.rejected": "Quote rejected - revision needed",
+    "vendor.not_sent": "Machine not yet sent to vendor",
+    "vendor.machine_sent": "Machine sent to vendor",
+    "vendor.machine_received": "Machine received from vendor",
+    "parts.available": "Spares in site store - repair started",
+    "parts.requested": "Parts requested",
+    "parts.dispatched": "Parts dispatched by central store",
+    "parts.local_purchase_requested": "Central store asked for local purchase",
+    "parts.ordered_locally": "Parts ordered locally",
+    "parts.received": "Parts received at site store",
+    "parts.wrong_returned": "Wrong parts - sent back to central store",
+    "parts.wrong_exchange": "Wrong parts - exchange requested",
+    "repair.cleared": "Repair done - machine ready",
+    "record.closed": "Breakdown closed",
+}
+_PART_STATE_TEXT = {
+    "pending_dispatch": "waiting for central store",
+    "pending_local_purchase": "to be bought locally",
+    "in_transit": "on the way",
+}
 
 
 def _event_csv_rows(
     db: Session, ticket_id: Optional[str] = None
 ) -> tuple[list[str], list[list]]:
+    """History export: who did what and when, in words. Internal codes and raw JSON are left out."""
     q = (
-        db.query(TicketEvent, Ticket, Machine, User)
+        db.query(TicketEvent, Machine, User)
         .join(Ticket, Ticket.ticket_id == TicketEvent.ticket_id)
         .join(Machine, Machine.machine_id == Ticket.machine_id)
         .join(User, User.user_id == TicketEvent.actor_id)
@@ -1711,43 +1991,39 @@ def _event_csv_rows(
     )
     if ticket_id is not None:
         q = q.filter(TicketEvent.ticket_id == ticket_id)
-    header = [
-        "event_id",
-        "ticket_id",
-        "machine_name",
-        "machine_location",
-        "created_at",
-        "event_type",
-        "phase",
-        "tone",
-        "from_status",
-        "to_status",
-        "actor_name",
-        "actor_role",
-        "note",
-        "payload_json",
-    ]
+    header = ["ticket_id", "machine_name", "time", "event", "part", "stage_after", "done_by", "note", "expected_by"]
     rows: list[list] = []
-    for ev, _ticket, machine, actor in q.all():
+    for ev, machine, actor in q.all():
+        facts = json.loads(ev.payload) if ev.payload else {}
+        kind = ev.event_type or classify_event(ev.from_status, ev.to_status)[0]
         rows.append(
             [
-                ev.event_id,
                 ev.ticket_id,
                 machine.name,
-                machine.location,
                 _iso_dt(ev.created_at),
-                ev.event_type or "",
-                ev.phase or "",
-                ev.tone or "",
-                ev.from_status or "",
-                ev.to_status,
+                _EVENT_TITLES.get(kind, kind),
+                facts.get("part", ""),
+                STAGE_LABELS.get(ev.to_status, ev.to_status),
                 actor.name,
-                actor.role.value,
                 ev.note or "",
-                ev.payload or "",
+                facts.get("eta_date", ""),
             ]
         )
     return header, rows
+
+
+def _parts_summary(t: Ticket) -> tuple[str, str]:
+    """(parts text, 'x of y received'). Parts already in are listed by name; the rest with where they are."""
+    if not t.parts:
+        return t.parts_required or "", ""
+    def label(p: TicketPart) -> str:
+        if p.state == PART_RECEIVED:
+            return f"{p.name} (from site store)" if p.source == "site" else p.name
+        return f"{p.name} ({_PART_STATE_TEXT.get(p.state, p.state)})"
+
+    items = [label(p) for p in t.parts]
+    got = sum(1 for p in t.parts if p.state == PART_RECEIVED)
+    return "; ".join(items), f"{got} of {len(t.parts)}"
 
 
 @app.get("/api/export/tickets.csv")
@@ -1757,79 +2033,64 @@ def export_tickets_csv(
     db: Session = Depends(get_db),
 ) -> Response:
     """Breakdown register — one row per ticket (management / P&M In-charge)."""
-    q = db.query(Ticket).options(selectinload(Ticket.machine), selectinload(Ticket.reporter)).order_by(
-        Ticket.created_at.desc()
-    )
+    q = db.query(Ticket).options(
+        selectinload(Ticket.machine), selectinload(Ticket.reporter), selectinload(Ticket.parts)
+    ).order_by(Ticket.created_at.desc())
     if not include_closed:
         q = q.filter(Ticket.status != S.CLOSED)
     tickets = q.all()
+    # One row per breakdown. Only what the workflow actually records: no cost/invoice fields (nothing
+    # collects them), no copy of the problem as "root cause", no ticket-level supply details (see parts).
     header = [
         "ticket_id",
         "machine_name",
         "machine_location",
         "status",
-        "status_label",
         "created_at",
         "reported_by",
-        "reporter_role",
         "repair_venue",
         "issue_description",
-        "parts_required",
-        "parts_source",
+        "parts",
+        "parts_received",
         "vendor_name",
         "quote_amount",
         "quote_details",
         "approval_note",
         "eta_date",
-        "dispatch_details",
         "inspected_at",
-        "cleared_at",
         "closed_at",
-        "root_cause",
-        "repair_cost",
-        "invoice_number",
-        "closure_notes",
         "downtime_hours",
         "sla_due_at",
         "is_overdue",
-        "cost_over_quote",
     ]
     rows: list[list] = []
     for raw in tickets:
         t = TicketResponse.model_validate(raw)
         machine = raw.machine
         reporter = raw.reporter
+        parts_text, parts_received = _parts_summary(raw)
         rows.append(
             [
                 t.ticket_id,
                 machine.name if machine else "",
                 machine.location if machine else "",
-                t.status.value,
                 STAGE_LABELS.get(t.status.value, t.status.value),
                 _iso_dt(t.created_at),
                 reporter.name if reporter else t.reported_by,
-                reporter.role.value if reporter else "",
-                t.repair_venue.value if t.repair_venue else "",
+                {"in_house": "On site", "outside": "Vendor"}.get(t.repair_venue.value, "") if t.repair_venue else "",
                 t.issue_description or "",
-                t.parts_required or "",
-                t.parts_source or "",
+                parts_text,
+                parts_received,
                 t.vendor_name or "",
-                t.quote_amount if t.quote_amount is not None else "",
+                _num(t.quote_amount),
                 t.quote_details or "",
                 t.approval_note or "",
                 t.eta_date.isoformat() if t.eta_date else "",
-                t.dispatch_details or "",
                 _iso_dt(t.inspected_at),
-                _iso_dt(t.cleared_at),
                 _iso_dt(t.closed_at),
-                t.root_cause or "",
-                t.repair_cost if t.repair_cost is not None else "",
-                t.invoice_number or "",
-                t.closure_notes or "",
                 t.downtime_hours,
                 _iso_dt(t.sla_due_at),
                 "yes" if t.is_overdue else "no",
-                t.cost_over_quote if t.cost_over_quote is not None else "",
             ]
         )
     return _csv_response("siteguard-breakdowns.csv", header, rows)
@@ -1868,37 +2129,31 @@ def export_machines_csv(
     by_machine: dict[str, list[TicketResponse]] = {}
     for t in tickets:
         by_machine.setdefault(t.machine_id, []).append(t)
+    # The period is in the column name; no cost column (repair cost is not recorded by the workflow).
     header = [
-        "machine_id",
         "machine_name",
         "location",
         "machine_status",
-        "period_months",
-        "breakdown_count",
+        f"breakdowns_last_{months}_months",
+        "still_open",
+        "closed",
         "total_downtime_hours",
-        "total_repair_cost_inr",
-        "open_breakdowns",
-        "closed_in_period",
     ]
     rows: list[list] = []
     for m in machines:
         list_t = by_machine.get(m.machine_id, [])
         downtime = round(sum(t.downtime_hours for t in list_t), 2)
-        cost = round(sum(t.repair_cost or 0 for t in list_t if t.status == S.CLOSED), 2)
         open_n = sum(1 for t in list_t if t.status not in (S.CLOSED, S.CLEARED))
         closed_n = sum(1 for t in list_t if t.status == S.CLOSED)
         rows.append(
             [
-                m.machine_id,
                 m.name,
                 m.location,
-                m.status.value,
-                months,
+                "Broken down" if m.status == MachineStatus.BROKEN_DOWN else "Running",
                 len(list_t),
-                downtime,
-                cost,
                 open_n,
                 closed_n,
+                downtime,
             ]
         )
     return _csv_response("siteguard-machine-summary.csv", header, rows)
@@ -1909,7 +2164,7 @@ def export_stage_metrics_csv(
     _: User = Depends(require_roles(*BOARD_ROLES)), db: Session = Depends(get_db)
 ) -> Response:
     """Open counts, SLA breaches and average time per workflow stage."""
-    tickets = [TicketResponse.model_validate(t) for t in db.query(Ticket).options(selectinload(Ticket.files)).all()]
+    tickets = [TicketResponse.model_validate(t) for t in db.query(Ticket).options(selectinload(Ticket.files), selectinload(Ticket.parts)).all()]
     in_stage: dict[str, int] = {s.value: 0 for s in TicketStatus if s != S.CLOSED}
     overdue: dict[str, int] = {}
     for t in tickets:
@@ -1919,12 +2174,11 @@ def export_stage_metrics_csv(
         if t.is_overdue:
             overdue[t.status.value] = overdue.get(t.status.value, 0) + 1
     stage_avg = stage_average_hours(db)
-    header = ["stage", "stage_label", "open_count", "overdue_count", "avg_hours_in_stage"]
+    header = ["stage", "open_count", "overdue_count", "avg_hours_in_stage"]
     rows: list[list] = []
     for stage in in_stage:
         rows.append(
             [
-                stage,
                 STAGE_LABELS.get(stage, stage),
                 in_stage.get(stage, 0),
                 overdue.get(stage, 0),
@@ -1970,11 +2224,13 @@ def reset_demo(_: User = Depends(require_roles(UserRole.MANAGEMENT)), db: Sessio
         raise HTTPException(status_code=403, detail="Demo reset is disabled.")
     db.query(TicketFile).delete()
     db.query(TicketEvent).delete()
+    db.query(TicketPart).delete()
     db.query(Ticket).delete()
     db.query(Machine).delete()
     db.query(User).delete()
     db.commit()
     seed_initial_data(db)
+    backfill_parts()
     return {"ok": True}
 
 
@@ -1994,7 +2250,7 @@ def stage_average_hours(db: Session) -> dict:
 
 @app.get("/api/dashboard/metrics")
 def get_dashboard_metrics(_: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
-    tickets = [TicketResponse.model_validate(t) for t in db.query(Ticket).options(selectinload(Ticket.files)).all()]
+    tickets = [TicketResponse.model_validate(t) for t in db.query(Ticket).options(selectinload(Ticket.files), selectinload(Ticket.parts)).all()]
     open_stages = [s.value for s in TicketStatus if s != S.CLOSED]
     in_stage = {s: 0 for s in open_stages}
     overdue: dict = {}

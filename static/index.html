@@ -107,6 +107,14 @@
       border-color: rgba(255, 255, 255, 0.12);
       color: var(--ink);
     }
+    html.theme-light .kpi-value { filter: brightness(.62) saturate(1.2); }
+    html.theme-light .mh-count-warn { color: #be123c !important; }
+    html.theme-light #report-error, html.theme-light #login-error { color: #be123c !important; }
+    html.theme-dark { color-scheme: dark; }
+    html.theme-light { color-scheme: light; }
+    html.theme-dark select.field option { background: #0f1520; color: #e5e7eb; }
+    html.theme-dark select.field option:disabled { color: #6b7280; }
+    html.theme-light select.field option { background: #fff; color: #1f2937; }
     html.theme-dark body.signed-in .field::placeholder { color: #6b7280; }
     html.theme-dark body.signed-in .field:focus {
       border-color: var(--fleet-cyan);
@@ -429,22 +437,26 @@
     body.signed-in .login-shell { display: none; }
 
     /* ---- light mode (signed-in app + chrome) ---- */
-    html.theme-light .app-header {
+    /* Sign-in page keeps the dark header with hazard strips in both themes. */
+    html.theme-light body.signed-in .app-header {
       background: linear-gradient(180deg, #ffffff 0%, #f1f3f6 100%);
       border-bottom: 1px solid var(--line);
       box-shadow: 0 6px 24px -14px rgba(18, 21, 26, 0.14);
     }
-    html.theme-light .app-header::after,
-    html.theme-light .app-header::before { opacity: 0; }
-    html.theme-light .brand-name { color: #12151a; }
-    html.theme-light .brand-tagline { color: #5f6672; }
-    html.theme-light .brand-mark {
+    body:not(.signed-in) .app-header { border-bottom: 0; }
+    body:not(.signed-in) .header-rail { display: none; }
+    body:not(.signed-in) .app-header::before { bottom: 0; opacity: 0.9; }
+    html.theme-light body.signed-in .app-header::after,
+    html.theme-light body.signed-in .app-header::before { opacity: 0; }
+    html.theme-light body.signed-in .brand-name { color: #12151a; }
+    html.theme-light body.signed-in .brand-tagline { color: #5f6672; }
+    html.theme-light body.signed-in .brand-mark {
       background: linear-gradient(145deg, #0891b2 0%, #22d3ee 100%);
       color: #041016;
       box-shadow: 0 4px 14px -6px rgba(8, 145, 178, 0.45);
     }
-    html.theme-light .btn-ghost { background: rgba(15, 23, 42, 0.06); color: #334155; }
-    html.theme-light .btn-ghost:hover { background: rgba(15, 23, 42, 0.1); color: #0f172a; }
+    html.theme-light body.signed-in .btn-ghost { background: rgba(15, 23, 42, 0.06); color: #334155; }
+    html.theme-light body.signed-in .btn-ghost:hover { background: rgba(15, 23, 42, 0.1); color: #0f172a; }
     html.theme-light body.signed-in {
       --ink: #12151a;
       --muted: #5f6672;
@@ -546,7 +558,7 @@
     html.theme-light .login-panel h1 { color: var(--navy) !important; }
     html.theme-light .login-panel .login-panel-meta { color: #64748b !important; opacity: 1; }
     html.theme-light .login-hero-title { color: #fff; }
-    html.theme-light .header-mesh {
+    html.theme-light body.signed-in .header-mesh {
       background: linear-gradient(100deg, rgba(255, 255, 255, 0.92) 0%, rgba(241, 245, 249, 0.85) 55%, rgba(226, 232, 240, 0.5) 100%);
     }
     html.theme-light .header-rail { opacity: 0.25; }
@@ -627,16 +639,16 @@
       background: rgba(34, 211, 238, 0.12);
     }
     .btn-theme-icon:active { transform: scale(0.96); }
-    html.theme-light .btn-theme-icon {
+    html.theme-light body.signed-in .btn-theme-icon {
       background: #fff;
       border-color: #cdd3dc;
       color: #0891b2;
     }
-    html.theme-light .btn-theme-icon:hover {
+    html.theme-light body.signed-in .btn-theme-icon:hover {
       background: rgba(8, 145, 178, 0.08);
       box-shadow: 0 8px 20px -10px rgba(8, 145, 178, 0.25);
     }
-    html.theme-light .btn-theme-icon.btn-ghost {
+    html.theme-light body.signed-in .btn-theme-icon.btn-ghost {
       background: rgba(15, 23, 42, 0.06);
       border-color: transparent;
     }
@@ -932,6 +944,33 @@
       margin-top: 0.05rem;
     }
     #main-nav { background: #0f1115; border-top: 1px solid rgba(255,255,255,.06); }
+    /* Sign-in header uses the same cyan brand mark and button as the signed-in app. */
+    body:not(.signed-in) .app-header .brand-mark {
+      background: linear-gradient(145deg, #22d3ee 0%, #0e7490 100%);
+      color: #041016;
+      box-shadow: 0 0 20px rgba(34, 211, 238, 0.35);
+    }
+    body:not(.signed-in) .app-header .btn-primary {
+      background: linear-gradient(135deg, #22d3ee 0%, #0891b2 100%);
+      color: #041016;
+    }
+    /* Phones: this must come after .brand-tagline above, or it never applies. */
+    @media (max-width: 480px) {
+      .brand-tagline { display: none; }
+      .kv-row { flex-direction: column; gap: 0; }
+      .kv-key { min-width: 0 !important; font-size: .78rem; }
+      .kv-val { overflow-wrap: anywhere; }
+      .header-inner { flex-wrap: wrap; }
+      .header-actions { flex: 1 1 100%; min-width: 0; justify-content: space-between; margin-left: 0; }
+      #btn-logout, #btn-reset-demo { flex-shrink: 0; }
+      #user-bar:has(#btn-reset-demo:not(.hidden)) { flex-wrap: wrap; }
+      #user-bar:has(#btn-reset-demo:not(.hidden)) #user-label { flex: 1 0 100%; }
+      #user-bar { flex: 1 1 0; min-width: 0; justify-content: space-between; }
+      #user-label { max-width: none; flex: 1 1 0; min-width: 0; }
+      .fleet-strip-inner { flex-direction: column; align-items: stretch; gap: 0.4rem; }
+      .fleet-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); justify-content: stretch; }
+      .fleet-stat { min-width: 0; }
+    }
 
     .login-shell {
       flex: 1;
@@ -1257,6 +1296,8 @@
     html.reduce-motion .login-canvas { display: none; }
     html.reduce-motion .login-field-wrap:focus-within { transform: none; }
     html.reduce-motion .login-submit:hover { transform: none; }
+    /* One block per part when a breakdown has several */
+    .part-block { border: 1px solid var(--line); border-radius: 12px; padding: .8rem .9rem; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
@@ -1290,7 +1331,6 @@
     </nav>
   </header>
 
-  <div class="login-road-band login-hero-road login-hero-road--scroll" aria-hidden="true"></div>
 
   <div id="fleet-strip" class="fleet-strip hidden" aria-label="Live fleet overview">
     <div class="max-w-4xl mx-auto px-4 sm:px-5 fleet-strip-inner">
@@ -1491,7 +1531,12 @@
       head_office: ["pending_dispatch"],
       management: ["pending_approval"]
     };
-    const VIEW_LABEL = { report: "Report breakdown", tasks: "My work queue", board: "Fleet board", dashboard: "Overview" };
+    // Parts are acted on one by one, so a ticket with several parts can be in several queues at once.
+    const PART_STATES_BY_ROLE = {
+      mech_engineer: ["pending_local_purchase"], pm_incharge: ["pending_local_purchase"],
+      site_store: ["in_transit"], central_store: ["pending_dispatch"]
+    };
+    const VIEW_LABEL = { report: "Report", tasks: "My tasks", board: "Board", dashboard: "Overview" };
 
     function viewsFor(role) {
       const r = effectiveRole(role);
@@ -1614,9 +1659,12 @@
         }
       });
     }
+    const PARTS_STEPS = ["pending_dispatch", "pending_local_purchase", "in_transit"];
     function statusBadge(t, pop = false) {
       const st = STATUS[t.status] || { label: t.status, tone: "t-gray" };
-      return `<span class="pill ${st.tone}${pop ? " pop" : ""}"><i></i>${st.label}</span>`;
+      const ps = t.parts || [];
+      const inCount = ps.length > 1 && PARTS_STEPS.includes(t.status) ? ` · ${ps.filter((p) => p.state === "received").length} of ${ps.length} in` : "";
+      return `<span class="pill ${st.tone}${pop ? " pop" : ""}"><i></i>${st.label}${inCount}</span>`;
     }
 
     // Who holds the ticket at each open step (not used once status is closed).
@@ -1737,8 +1785,10 @@
       try {
         const result = await action();
         if (ticketId && !keepDrafts) {
-          Object.keys(state.drafts).filter((k) => k.startsWith(ticketId + ":")).forEach((k) => delete state.drafts[k]);
-          Object.keys(state.choices).filter((k) => k.startsWith(ticketId + ":")).forEach((k) => delete state.choices[k]);
+          // Part-level fields are keyed "<ticket>#<part>:field" and are cleared with their card.
+          const mine = (k) => k.startsWith(ticketId + ":") || k.startsWith(ticketId + "#");
+          Object.keys(state.drafts).filter(mine).forEach((k) => delete state.drafts[k]);
+          Object.keys(state.choices).filter(mine).forEach((k) => delete state.choices[k]);
         }
         // Keep the ticket the server returned: roles that cannot see every ticket still need it to confirm where it went next.
         // File attach: the upload-done box is enough — skip green ack banner and card flash.
@@ -1983,7 +2033,9 @@
       const r = effectiveRole(role);
       let list = state.myTasks
         ? state.myTasks
-        : state.tickets.filter((t) => taskStatusesForRole(role).includes(t.status));
+        : state.tickets.filter(
+            (t) => taskStatusesForRole(role).includes(t.status) || (t.parts || []).some((p) => (PART_STATES_BY_ROLE[r] || []).includes(p.state))
+          );
       return list.slice().sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
     }
 
@@ -2065,7 +2117,7 @@
         : `<input data-draft="${t.ticket_id}:${f}" value="${dv(t, f)}" ${attrs} class="field" />`;
     // The clicked button shows a spinner; the whole actions area is a disabled <fieldset> while saving.
     const btn = (action, t, label, variant, disabled = false) => {
-      const loading = state.busy[t.ticket_id] === action;
+      const loading = state.busy[t.ticket_id.split("#")[0]] === action;
       const off = disabled && !loading;
       return `<button type="button" data-action="${action}" data-ticket="${t.ticket_id}" class="btn btn-${variant}${loading ? " is-loading" : ""}"${loading ? ' aria-busy="true"' : ""}${off ? " disabled" : ""}>${
         loading ? '<span class="spin" aria-hidden="true"></span>Saving…' : label}</button>`;
@@ -2125,17 +2177,18 @@
       }
       return parts.join("");
     };
-    const isReplacementDispatch = (t) => !!(t.parts_issue_note && t.parts_source === "central");
-    const canConfirmDispatch = (t) => {
+    // A replacement shipment (part came back wrong from the site store) needs its own new dispatch document.
+    const isReplacementPart = (p) => !!(p && p.issue_note && p.source === "central");
+    const canConfirmDispatch = (t, rep) => {
       const total = filesForKind(t, "dispatch").length;
       if (!total) return false;
-      if (isReplacementDispatch(t)) return sessionFreshFiles(t, "dispatch").length > 0;
+      if (rep) return sessionFreshFiles(t, "dispatch").length > 0;
       return true;
     };
-    const dispatchAttachStatus = (t) => {
+    const dispatchAttachStatus = (t, rep) => {
       const total = filesForKind(t, "dispatch").length;
       const fresh = sessionFreshFiles(t, "dispatch").length;
-      if (isReplacementDispatch(t)) {
+      if (rep) {
         if (fresh) {
           return `<div class="status-ok">${fresh} new dispatch file(s) for this shipment — you can confirm below.</div>`;
         }
@@ -2199,14 +2252,35 @@
       return "Available at site store";
     }
 
+    const PART_STATE_TEXT = {
+      pending_dispatch: "Waiting for central store",
+      pending_local_purchase: "To be bought locally",
+      in_transit: "On the way to site store",
+      received: "Received"
+    };
+    function partStatusLine(p) {
+      const eta = p.state === "in_transit" && p.eta_date ? ` · due ${dateShort(p.eta_date)}` : "";
+      if (p.state === "received" && p.source === "site") return "Taken from site store";
+      return `${PART_STATE_TEXT[p.state] || p.state}${eta}`;
+    }
+    // Compact list for the card details: one line per part with its own status (and any wrong-parts remark).
+    function partsListHtml(t) {
+      return `<div class="space-y-1">${(t.parts || [])
+        .map((p) => `<div><span style="${p.state === "received" ? "color:#3f7a68;" : ""}">${p.state === "received" ? "✓ " : ""}${esc(p.name)}</span>
+          <span style="color:var(--muted);"> — ${esc(partStatusLine(p))}</span>${p.issue_note && p.state !== "received" ? `<div class="text-xs" style="color:#9f1239;">Wrong or defective: ${esc(p.issue_note)}</div>` : ""}</div>`)
+        .join("")}</div>`;
+    }
+
     function ticketDetails(t) {
       const rows = [];
-      const row = (k, v) => rows.push(`<div class="flex gap-2"><span class="shrink-0" style="color:var(--muted); min-width:7rem;">${k}</span><span>${v}</span></div>`);
+      const row = (k, v) => rows.push(`<div class="kv-row flex gap-2"><span class="kv-key shrink-0" style="color:var(--muted); min-width:7rem;">${k}</span><span class="kv-val min-w-0">${v}</span></div>`);
       if (t.issue_description) row("Problem found", esc(t.issue_description));
       if (t.repair_venue) row("Repair route", t.repair_venue === "in_house" ? "On site (in-house)" : "Off site (vendor)");
-      const spares = sparesPathText(t);
+      const multi = (t.parts || []).length > 1; // several parts: each is listed with its own status
+      if (multi) row("Parts", partsListHtml(t));
+      const spares = multi ? "" : sparesPathText(t);
       if (spares) row("Spares", esc(spares));
-      if (t.parts_required) row("Parts needed", esc(t.parts_required));
+      if (t.parts_required && !multi) row("Parts needed", esc(t.parts_required));
       const partsReqFiles = (t.files || []).filter((f) => f.kind === "parts_request");
       if (partsReqFiles.length) {
         row(
@@ -2221,9 +2295,9 @@
       } else if (t.parts_required && t.status === "pending_dispatch" && effectiveRole(state.me?.role) === "central_store") {
         row("Parts request file", `<span style="color:var(--muted);">No photo or PDF was attached by workshop</span>`);
       }
-      if (t.dispatch_details) row("Parts supply update", esc(t.dispatch_details));
-      if (t.parts_received_note) row("Site store receipt", esc(t.parts_received_note));
-      if (t.parts_issue_note) rows.push(`<div class="rounded-lg px-3 py-2 mt-1" style="background:#fdeef1; color:#9f1239;"><strong>Wrong or defective parts:</strong> ${esc(t.parts_issue_note)}</div>`);
+      if (t.dispatch_details && !multi) row("Parts supply update", esc(t.dispatch_details));
+      if (t.parts_received_note && !multi) row("Site store receipt", esc(t.parts_received_note));
+      if (t.parts_issue_note && !multi) rows.push(`<div class="rounded-lg px-3 py-2 mt-1" style="background:#fdeef1; color:#9f1239;"><strong>Wrong or defective parts:</strong> ${esc(t.parts_issue_note)}</div>`);
       if (t.vendor_dispatch_note) row("Sent to vendor", esc(t.vendor_dispatch_note));
       if (t.vehicle_received_note) row("Machine back on site", esc(t.vehicle_received_note));
       if (t.quotation_request_note) {
@@ -2279,6 +2353,80 @@
         ${btn("quotation", t, "Send for management approval", "primary")}</div>`;
     }
 
+    // ---- parts phase: every part not yet received gets its own block; you only get controls for your step ----
+    function partBlock(t, p, r, multi) {
+      const mech = r === "mech_engineer" || r === "pm_incharge";
+      // Drafts, choices and buttons are scoped "<ticket>#<part>" so two parts never share typed text.
+      const pp = { ...t, ticket_id: `${t.ticket_id}#${p.part_id}` };
+      let body = "";
+      if (p.state === "pending_dispatch" && r === "central_store") {
+        const rep = isReplacementPart(p);
+        const central = rep ? "dispatch" : choiceVal(pp, "central");
+        body = rep
+          ? `<div class="text-[13px] mb-2" style="color:var(--muted);">Wrong parts were reported. Attach challan/PO for the replacement shipment and confirm dispatch.</div>`
+          : `${lbl("Next step")}${stepSelect(pp, "central", "How will these parts reach site?", [
+            { value: "dispatch", label: "Supply from central store" },
+            { value: "local", label: "Ask mechanical team to buy locally" }
+          ])}`;
+        if (central === "dispatch") {
+          body += `<div class="space-y-2.5 mt-2.5">
+            ${dispatchAttachStatus(t, rep)}
+            ${upload(t, "dispatch", rep ? "Attach replacement challan / PO (PDF or photo, max 5 MB)" : "Attach challan / PO (PDF or photo, max 5 MB)")}
+            ${input(pp, "dispatchnote", 'placeholder="What was sent, transporter, LR/ challan number, etc."')}
+            <div>${lbl("Expected on site by")}<input data-draft="${pp.ticket_id}:eta" type="date" value="${dv(pp, "eta") || daysFromNowDate(2)}" class="field" /></div>
+            ${btn("dispatch", pp, "Confirm dispatch", "primary", !canConfirmDispatch(t, rep))}
+          </div>`;
+        } else if (central === "local") {
+          body += `<div class="space-y-2.5 mt-2.5">
+            ${input(pp, "localreq", 'placeholder="What to buy, qty, budget limit, preferred vendor or market"', "textarea")}
+            ${btn("request_local_purchase", pp, "Send buying instruction", "primary")}
+          </div>`;
+        }
+      } else if (p.state === "pending_local_purchase" && mech) {
+        body = `<div class="text-[13px]" style="color:var(--muted);">Central store asked you to purchase on site. Place the order, then tell the site store when to expect delivery.</div>
+          ${input(pp, "localorder", 'placeholder="Vendor or shop, PO/bill number, what was ordered"', "textarea")}
+          <div>${lbl("Expected on site by")}<input data-draft="${pp.ticket_id}:eta" type="date" value="${dv(pp, "eta") || daysFromNowDate(2)}" class="field" /></div>
+          ${btn("local_ordered", pp, "Parts ordered — notify site store", "primary")}`;
+      } else if (p.state === "in_transit" && r === "site_store") {
+        const qc = choiceVal(pp, "grnqc");
+        const intro = p.source === "local"
+          ? "Parts bought locally have arrived. Check them against the order before you log GRN."
+          : "Central store shipment has arrived. Check parts against the requisition before you log GRN.";
+        body = `<div class="text-[13px] mb-2" style="color:var(--muted);">${intro}</div>
+          ${lbl("GRN check")}
+          ${stepSelect(pp, "grnqc", "After physical check against the request…", [
+          { value: "ok", label: "Correct — log GRN" + (multi ? "" : " and release to workshop") },
+          { value: "wrong", label: "Wrong or defective — do not issue to workshop" }
+        ])}`;
+        if (qc === "ok") {
+          body += `<div class="space-y-2.5 mt-2.5">
+            ${input(pp, "grn", 'placeholder="GRN or store entry number (optional)"')}
+            ${btn("receive", pp, "Log receipt in site store", "success")}
+          </div>`;
+        } else if (qc === "wrong") {
+          const backLabel = p.source === "central" ? "Send back to central store" : "Request exchange — awaiting replacement";
+          body += `<div class="space-y-2.5 mt-2.5">
+            ${input(pp, "grnreject", 'placeholder="What is wrong (part number, defect, mismatch with request)"', "textarea")}
+            ${p.source === "local" ? `<div>${lbl("Replacement expected on site by (optional)")}<input data-draft="${pp.ticket_id}:grneta" type="date" value="${dv(pp, "grneta")}" class="field" /></div>` : ""}
+            ${btn("receive_reject", pp, backLabel, "danger")}
+          </div>`;
+        }
+      } else if (multi) {
+        body = `<div class="text-xs" style="color:var(--muted);">Nothing for you to do on this part yet.</div>`;
+      }
+      if (!multi) return body;
+      return `<div class="part-block space-y-2.5"><div><div class="font-semibold text-[13.5px]">${esc(p.name)}</div>
+        <div class="text-xs" style="color:var(--muted);">${esc(partStatusLine(p))}</div></div>${body}</div>`;
+    }
+
+    function partsActions(t) {
+      const r = effectiveRole(state.me?.role);
+      const open = (t.parts || []).filter((p) => p.state !== "received");
+      const multi = (t.parts || []).length > 1;
+      const note = multi ? `<div class="text-[13px]" style="color:var(--muted);">Repair starts when all ${t.parts.length} parts are received at the site store. ${t.parts.length - open.length} received so far.</div>` : "";
+      return note + open.map((p) => partBlock(t, p, r, multi)).join("");
+    }
+
     function taskActions(t) {
       switch (t.status) {
         case "pending_inspection": {
@@ -2297,10 +2445,11 @@
           const stock = choiceVal(t, "parts");
           let body = `${lbl("Next step")}${stepSelect(t, "parts", "After checking the site store shelves…", [
             { value: "available", label: "We have the parts — start workshop repair" },
-            { value: "missing", label: "Not in stock — request from central store" }
+            { value: "missing", label: "Not in stock (all or some) — request from central store" }
           ])}`;
           if (stock === "missing") {
-            body += `<div class="space-y-2.5 mt-2.5">${input(t, "parts", 'placeholder="Part numbers, quantities, and machine model if needed"', "textarea")}
+            body += `<div class="space-y-2.5 mt-2.5">${lbl("Parts to get from central store")}${input(t, "parts", 'placeholder="One part per line — part number, quantity, machine model if needed"', "textarea")}
+              ${lbl("Parts you will take from site store (optional)")}${input(t, "stockparts", 'placeholder="One part per line — only parts the site store already has"', "textarea")}
               ${upload(t, "parts_request", "Optional: attach photo or PDF (part label, site stock photo)")}
               ${btn("parts_missing", t, "Send parts request", "primary")}</div>`;
           } else if (stock === "available") {
@@ -2308,72 +2457,10 @@
           }
           return body;
         }
-        case "pending_dispatch": {
-          const r = effectiveRole(state.me?.role);
-          if (r === "mech_engineer" || r === "pm_incharge") {
-            if (filesForKind(t, "parts_request").length) {
-              return `<div class="text-[13px]" style="color:var(--muted);">With central store now. They can see your parts list and any photo you attached.</div>`;
-            }
-            return `<div class="text-[13px] mb-2" style="color:var(--muted);">Central store is waiting. Attach a photo or PDF for them if you have not already.</div>
-              ${upload(t, "parts_request", "Attach photo or PDF (part label, site photo)")}`;
-          }
-          const replacement = isReplacementDispatch(t);
-          const central = replacement ? "dispatch" : choiceVal(t, "central");
-          let body = replacement
-            ? `<div class="text-[13px] mb-2" style="color:var(--muted);">Wrong parts were reported. Attach challan/PO for the replacement shipment and confirm dispatch.</div>`
-            : `${lbl("Next step")}${stepSelect(t, "central", "How will these parts reach site?", [
-            { value: "dispatch", label: "Supply from central store" },
-            { value: "local", label: "Ask mechanical team to buy locally" }
-          ])}`;
-          if (central === "dispatch") {
-            body += `<div class="space-y-2.5 mt-2.5">
-              ${dispatchAttachStatus(t)}
-              ${upload(t, "dispatch", replacement ? "Attach replacement challan / PO (PDF or photo, max 5 MB)" : "Attach challan / PO (PDF or photo, max 5 MB)")}
-              ${input(t, "dispatchnote", 'placeholder="What was sent, transporter, LR/ challan number, etc."')}
-              <div>${lbl("Expected on site by")}<input data-draft="${t.ticket_id}:eta" type="date" value="${dv(t, "eta") || daysFromNowDate(2)}" class="field" /></div>
-              ${btn("dispatch", t, "Confirm dispatch", "primary", !canConfirmDispatch(t))}
-            </div>`;
-          } else if (central === "local") {
-            body += `<div class="space-y-2.5 mt-2.5">
-              ${input(t, "localreq", 'placeholder="What to buy, qty, budget limit, preferred vendor or market"', "textarea")}
-              ${btn("request_local_purchase", t, "Send buying instruction", "primary")}
-            </div>`;
-          }
-          return body;
-        }
+        case "pending_dispatch":
         case "pending_local_purchase":
-          return `<div class="text-[13px]" style="color:var(--muted);">Central store asked you to purchase on site. Place the order, then tell the site store when to expect delivery.</div>
-            ${input(t, "localorder", 'placeholder="Vendor or shop, PO/bill number, what was ordered"', "textarea")}
-            <div>${lbl("Expected on site by")}<input data-draft="${t.ticket_id}:eta" type="date" value="${dv(t, "eta") || daysFromNowDate(2)}" class="field" /></div>
-            ${btn("local_ordered", t, "Parts ordered — notify site store", "primary")}`;
-        case "in_transit": {
-          const qc = choiceVal(t, "grnqc");
-          const intro = t.parts_source === "local"
-            ? "Parts bought locally have arrived. Check them against the order before you log GRN."
-            : "Central store shipment has arrived. Check parts against the requisition before you log GRN.";
-          let body = `<div class="text-[13px] mb-2" style="color:var(--muted);">${intro}</div>
-            ${lbl("GRN check")}
-            ${stepSelect(t, "grnqc", "After physical check against the request…", [
-            { value: "ok", label: "Correct — log GRN and release to workshop" },
-            { value: "wrong", label: "Wrong or defective — do not issue to workshop" }
-          ])}`;
-          if (qc === "ok") {
-            body += `<div class="space-y-2.5 mt-2.5">
-              ${input(t, "grn", 'placeholder="GRN or store entry number (optional)"')}
-              ${btn("receive", t, "Log receipt in site store", "success")}
-            </div>`;
-          } else if (qc === "wrong") {
-            const backLabel = t.parts_source === "central"
-              ? "Send back to central store"
-              : "Request exchange — awaiting replacement";
-            body += `<div class="space-y-2.5 mt-2.5">
-              ${input(t, "grnreject", 'placeholder="What is wrong (part number, defect, mismatch with request)"', "textarea")}
-              ${t.parts_source === "local" ? `<div>${lbl("Replacement expected on site by (optional)")}<input data-draft="${t.ticket_id}:grneta" type="date" value="${dv(t, "grneta")}" class="field" /></div>` : ""}
-              ${btn("receive_reject", t, backLabel, "danger")}
-            </div>`;
-          }
-          return body;
-        }
+        case "in_transit":
+          return partsActions(t);
         case "quotation_requested":
           return quotationRequestTask(t);
         case "pending_quotation":
@@ -2504,12 +2591,17 @@
     function eventView(e) {
       const copy = EVENT_COPY[e.type] || { title: `Status Changed to ${stageLabel(e.to_status)}`, label: "Note" };
       const tone = TONE[e.tone] || "amber";
-      return { title: copy.title, label: copy.label || "Note", tone, glyph: TONE_GLYPH[e.tone] || "•" };
+      // With several parts on one breakdown, the entry names the part it is about.
+      const part = e.payload && e.payload.part ? ` · ${e.payload.part}` : "";
+      return { title: copy.title + part, label: copy.label || "Note", tone, glyph: TONE_GLYPH[e.tone] || "•" };
     }
 
   /** Text behind “View details” in board history (event note, or sensible default). */
     function eventDetailText(e, ticket) {
-      if (e.note) return e.note;
+      if (e.note) {
+        const stock = e.type === "parts.requested" && e.payload && e.payload.from_site_store;
+        return stock && stock.length ? `${e.note} · Taken from site store: ${stock.join("; ")}` : e.note;
+      }
       if (e.type === "parts.received") return "Received at site";
       if (e.type === "parts.requested" && ticket?.parts_required) return ticket.parts_required;
       return "";
@@ -2765,15 +2857,22 @@
       const el = document.querySelector(`[data-draft="${id}:${name}"]`);
       return el ? el.value.trim() : "";
     }
-    async function runTaskAction(action, id) {
+    async function runTaskAction(action, scope) {
+      // Part-level actions arrive as "<ticket>#<part>": drafts use the full scope, the server call and card use the ticket.
+      const [id, pid] = scope.split("#");
+      const partId = pid ? Number(pid) : undefined;
       if (state.busy[id]) return; // already saving this card: ignore repeat clicks
       // Validation problems show inside the card (err banner), not a floating toast.
       const fail = (msg) => {
         state.cardErrors[id] = msg;
         renderAll();
+        // The banner sits at the top of a long card; bring it into view so the click never looks like it did nothing.
+        const banner = document.querySelector(`[data-card="${id}"] .err`);
+        if (banner) banner.scrollIntoView({ block: "center", behavior: "smooth" });
       };
       delete state.cardErrors[id];
-      const put = (path, body) => () => apiRequest("PUT", `/api/tickets/${id}/${path}`, body);
+      const put = (path, body) => () => apiRequest("PUT", `/api/tickets/${id}/${path}`, partId ? { ...body, part_id: partId } : body);
+      const part = () => ((state.tickets.find((x) => x.ticket_id === id) || {}).parts || []).find((p) => p.part_id === partId);
       switch (action) {
         case "inspect_in_house":
         case "inspect_outside": {
@@ -2785,23 +2884,27 @@
         case "parts_available":
           return act(put("parts-check", { available: true }), "Spares available. Repair started.", id);
         case "parts_missing": {
-          const parts = field(id, "parts");
-          if (!parts) return fail("List the parts needed from the central store.");
+          // One part per line; each becomes its own tracked part.
+          const lines = (name) => field(id, name).split("\n").map((s) => s.trim()).filter(Boolean);
+          const parts = lines("parts"), stockParts = lines("stockparts");
+          if (!parts.length) return fail("List the parts needed from the central store.");
+          if ([...parts, ...stockParts].some((s) => s.length > 300)) return fail("Keep each part description under 300 characters.");
           if (state.busy[id]) return fail("Wait for the photo upload to finish, then send.");
           return act(async () => {
             const input = document.querySelector(`input[data-upload="${id}:parts_request"]`);
             const picked = input && input.files && input.files[0];
             if (picked) await postFile(id, "parts_request", picked);
             if (input) input.value = "";
-            return apiRequest("PUT", `/api/tickets/${id}/parts-check`, { available: false, parts_required: parts });
-          }, "Parts request sent to central store.", id);
+            return apiRequest("PUT", `/api/tickets/${id}/parts-check`, { available: false, parts, stock_parts: stockParts });
+          }, parts.length > 1 ? `Request for ${parts.length} parts sent to central store.` : "Parts request sent to central store.", id);
         }
         case "dispatch": {
           const t = state.tickets.find((x) => x.ticket_id === id);
-          const details = field(id, "dispatchnote"), eta = field(id, "eta");
-          if (t && !canConfirmDispatch(t)) {
+          const details = field(scope, "dispatchnote"), eta = field(scope, "eta");
+          const rep = isReplacementPart(part());
+          if (t && !canConfirmDispatch(t, rep)) {
             return fail(
-              isReplacementDispatch(t)
+              rep
                 ? "Attach a new replacement dispatch document (challan or PO) first."
                 : "Attach the dispatch document (challan or PO) first."
             );
@@ -2812,26 +2915,27 @@
           return ok;
         }
         case "receive": {
-          const grn = field(id, "grn");
-          return act(put("receive", { accepted: true, note: grn || null }), "GRN logged. Workshop can continue repair.", id);
+          const grn = field(scope, "grn");
+          const left = ((state.tickets.find((x) => x.ticket_id === id) || {}).parts || []).filter((p) => p.state !== "received").length;
+          return act(put("receive", { accepted: true, note: grn || null }), left > 1 ? "GRN logged. Waiting on the remaining parts." : "GRN logged. Workshop can continue repair.", id);
         }
         case "receive_reject": {
-          const note = field(id, "grnreject"), eta = field(id, "grneta");
+          const note = field(scope, "grnreject"), eta = field(scope, "grneta");
           if (note.length < 3) return fail("Describe what is wrong with the delivery.");
-          const t = state.tickets.find((x) => x.ticket_id === id) || {};
+          const t = part() || state.tickets.find((x) => x.ticket_id === id) || {};
           const payload = { accepted: false, note, eta_date: eta || null };
-          const msg = t.parts_source === "central"
+          const msg = (t.source || t.parts_source) === "central"
             ? "Reported. Central store will arrange corrected parts."
             : "Reported. Awaiting replacement delivery.";
           return act(put("receive", payload), msg, id);
         }
         case "request_local_purchase": {
-          const note = field(id, "localreq");
+          const note = field(scope, "localreq");
           if (note.length < 3) return fail("Add a remark for the mechanical team.");
           return act(put("request-local-purchase", { note }), "Sent back to the mechanical team to purchase locally.", id);
         }
         case "local_ordered": {
-          const note = field(id, "localorder"), eta = field(id, "eta");
+          const note = field(scope, "localorder"), eta = field(scope, "eta");
           if (note.length < 3) return fail("Enter remarks about the order.");
           if (!eta) return fail("Choose the date the parts will reach site.");
           return act(put("local-purchase", { note, eta_date: eta }), "Order recorded. Site store will receive the parts.", id);

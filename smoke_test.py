@@ -380,6 +380,68 @@ with TestClient(main.app) as c:
     legacy = [e for e in c.get(f"/api/tickets/{legacy_ticket}/events", headers=mgmt).json() if e["type"] in ("quotation.rejected", "parts.received")]
     check({(e["type"], e["note"]) for e in legacy} >= {("quotation.rejected", "price too high"), ("parts.received", None)}, "legacy notes are classified and stripped of display text")
 
+    # --- administration: users, sites, machines ------------------------------
+    admin = login("admin")
+    for who, name in ((site, "site office"), (mech, "mechanical"), (mgmt, "management"), (central, "central store")):
+        call("GET", "/api/admin/overview", who, 403, f"{name} cannot open administration")
+    ov = call("GET", "/api/admin/overview", admin, 200, "admin opens administration")
+    check({s["name"] for s in ov["sites"]} >= {"Site A", "Site B"}, "demo has two sites")
+    check(call("GET", "/api/bootstrap", admin, 200, "admin bootstrap")["my_tasks"] == [], "admin has no workflow tasks")
+    call("POST", "/api/tickets/create", admin, 403, "admin cannot report breakdowns", {"machine_id": M_IN})
+    call("POST", "/api/reset-demo", admin, 403, "admin is not management (reset)")
+    site_c = call("POST", "/api/admin/sites", admin, 201, "admin adds a site", {"name": "Site C"})["site_id"]
+    call("POST", "/api/admin/sites", admin, 409, "duplicate site name blocked", {"name": "site c"})
+    mc = call("POST", "/api/admin/machines", admin, 201, "admin adds a machine", {"name": "Crane C1", "location": "Yard", "site_id": site_c, "asset_code": "CR-001", "make_model": "Liebherr"})["machine_id"]
+    call("POST", "/api/admin/machines", admin, 409, "duplicate asset code blocked", {"name": "Other", "location": "Yard", "site_id": site_c, "asset_code": "cr-001"})
+    # a site-limited user only sees their own sites
+    need_site = call("POST", "/api/admin/users", admin, 422, "limited role needs a site", {"name": "New Eng", "username": "neweng", "role": "site_office"})
+    made = call("POST", "/api/admin/users", admin, 201, "admin adds a site engineer for Site C", {"name": "New Eng", "username": "neweng", "role": "site_office", "site_ids": [site_c]})
+    temp = made["temporary_password"]
+    check(len(temp) >= 8 and made["user"]["must_change_password"], "new user gets a temporary password that must be changed")
+    call("POST", "/api/admin/users", admin, 409, "duplicate username blocked", {"name": "X", "username": "neweng", "role": "site_office", "site_ids": [site_c]})
+    r = c.post("/api/auth/login", json={"username": "neweng", "password": temp})
+    check(r.status_code == 200 and r.json()["user"]["must_change_password"], "new user logs in with the temporary password")
+    neweng = {"Authorization": "Bearer " + r.json()["token"]}
+    boot = c.get("/api/bootstrap", headers=neweng).json()
+    check([m["machine_id"] for m in boot["machines"]] == [mc], "site-limited user sees only machines of their site")
+    call("POST", "/api/tickets/create", neweng, 404, "cannot report a machine at another site", {"machine_id": M_IN})
+    tc = call("POST", "/api/tickets/create", neweng, 201, "reports at their own site", {"machine_id": mc})["ticket_id"]
+    check(tc in tickets(mgmt) and tc not in tickets(mech), "Site C ticket is visible to management, hidden from Site A/B staff")
+    call("PUT", f"/api/tickets/{tc}/inspect", mech, 404, "Site A/B mechanical manager cannot touch a Site C ticket", {"issue_description": "Hydraulic fault found", "repair_venue": "in_house"})
+    call("PUT", "/api/admin/machines/" + mc, admin, 409, "cannot retire a machine with an open breakdown", {"retired": True})
+    # password change
+    call("POST", "/api/auth/change-password", neweng, 422, "weak new password refused", {"current_password": temp, "new_password": "short"})
+    call("POST", "/api/auth/change-password", neweng, 422, "wrong current password refused", {"current_password": "nope", "new_password": "a-long-pass-1"})
+    call("POST", "/api/auth/change-password", neweng, 200, "user sets own password", {"current_password": temp, "new_password": "a-long-pass-1"})
+    check(c.post("/api/auth/login", json={"username": "neweng", "password": temp}).status_code == 401, "temporary password stops working")
+    r = c.post("/api/auth/login", json={"username": "neweng", "password": "a-long-pass-1"})
+    check(r.status_code == 200 and not r.json()["user"]["must_change_password"], "login with the new password")
+    # reassign sites, switch off, reset
+    uid = made["user"]["user_id"]
+    call("PUT", f"/api/admin/users/{uid}", admin, 422, "limited role cannot end up with no site", {"site_ids": []})
+    call("PUT", f"/api/admin/users/{uid}", admin, 200, "admin gives the engineer Site A as well", {"site_ids": [site_c, ov["sites"][0]["site_id"]]})
+    call("PUT", f"/api/admin/users/{uid}", admin, 200, "admin switches the user off", {"is_active": False})
+    check(c.post("/api/auth/login", json={"username": "neweng", "password": "a-long-pass-1"}).status_code == 403, "switched-off user cannot log in")
+    check(c.get("/api/bootstrap", headers=neweng).status_code == 401, "switched-off user's session stops working")
+    call("PUT", f"/api/admin/users/{uid}", admin, 200, "admin switches the user back on", {"is_active": True})
+    rp = call("POST", f"/api/admin/users/{uid}/reset-password", admin, 200, "admin resets a password")
+    check(c.post("/api/auth/login", json={"username": "neweng", "password": rp["temporary_password"]}).status_code == 200, "reset password works once")
+    # admin safeguards
+    me_id = next(u["user_id"] for u in ov["users"] if u["username"] == "admin")
+    call("PUT", f"/api/admin/users/{me_id}", admin, 409, "admin cannot switch off themselves", {"is_active": False})
+    call("PUT", f"/api/admin/users/{me_id}", admin, 409, "admin cannot demote themselves", {"role": "management"})
+    # machine import: all or nothing
+    bad = "name,location,site\nGrader G1,Pit,Site C\n,Pit,Site C\n"
+    r = call("POST", "/api/admin/machines/import", admin, 200, "import with a bad row", {"csv": bad})
+    check(r["created"] == 0 and r["errors"], "bad import creates nothing and says why")
+    good = "name,location,site,asset_code,make_model\nGrader G1,Pit,Site C,GR-1,CAT\nRoller R1,Pit,Site D,RL-1,Bomag\n"
+    r = call("POST", "/api/admin/machines/import", admin, 200, "good import", {"csv": good})
+    check(r["created"] == 2 and r["sites_created"] == 1, "import creates machines and the new site")
+    call("POST", "/api/admin/machines/import", admin, 422, "import needs the right columns", {"csv": "a,b\n1,2\n"})
+    check(any(a["action"] == "user.create" for a in call("GET", "/api/admin/overview", admin, 200, "audit trail")["audit"]), "admin actions are logged")
+    check(any(m["site"] == "Site C" for m in c.get("/api/bootstrap", headers=mgmt).json()["machines"]), "management sees machines of every site")
+    check("Site C - Yard" in c.get("/api/export/machines.csv", headers=mgmt).text, "exports name the site with the area")
+
     # --- demo reset --------------------------------------------------------
     call("POST", "/api/reset-demo", pm, 403, "only management resets")
     call("POST", "/api/reset-demo", mgmt, 200, "management resets")

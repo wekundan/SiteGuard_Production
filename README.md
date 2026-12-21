@@ -79,6 +79,12 @@ All demo users share the password in the `DEMO_PASSWORD` env var (local default 
 
 Passwords are applied only when the database is first seeded. Everyone can see the Board; roles are enforced by the server.
 
+## Admin, sites and real deployment
+- New `admin` role (demo user `admin`): Admin tab to add/edit/switch off people, reset passwords (temporary password shown once; user must change it at first login), add sites, add/edit/retire machines, bulk-import machines by CSV (`name,location,site` + optional `asset_code,make_model`). Changes are audited.
+- Sites: each machine belongs to one site. Admin, Management and Central Store see all sites; every other role sees only their assigned sites (tickets, machines, files, exports, metrics).
+- Real mode: set `APP_MODE=production`, `SECRET_KEY` (required), `ADMIN_USERNAME`, `ADMIN_PASSWORD` (min 8 chars). No demo data, no demo reset; first admin is created on an empty DB.
+- Known gap: forced password change is enforced by the client only.
+
 ## SLAs
 Shown as "Due in / Overdue" badges, computed on the server. Hours per stage default to: inspection 2, site store check 4,
 central store dispatch 24, in transit 48, quotation 24, approval 24, repair 72, cleared 24 (placeholders).

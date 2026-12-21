@@ -33,6 +33,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import (
+    Boolean,
+    Column,
     Date,
     DateTime,
     Enum as SAEnum,
@@ -42,6 +44,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     String,
+    Table,
     Text,
     create_engine,
     event,
@@ -102,6 +105,7 @@ class UserRole(str, Enum):
     SITE_STORE = "site_store"  # confirms receipt of dispatched spares
     CENTRAL_STORE = "central_store"  # dispatches spares to site
     MANAGEMENT = "management"  # approves outside-repair quotations, oversight
+    ADMIN = "admin"  # manages users, sites and machines; takes no part in the breakdown workflow
 
 
 class MachineStatus(str, Enum):
@@ -193,6 +197,11 @@ SECRET_KEY = os.getenv("SECRET_KEY", "dev-insecure-secret-change-me").encode()
 TOKEN_TTL_SECONDS = 12 * 3600
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD") or "siteguard123"  # `or`: blank env var falls back too
 APP_UI_VERSION = os.getenv("APP_UI_VERSION", "3.15.0")
+# APP_MODE=production: no demo data, no demo reset, no demo password hint, real secret required.
+PRODUCTION = os.getenv("APP_MODE", "demo").strip().lower() == "production"
+if PRODUCTION and SECRET_KEY == b"dev-insecure-secret-change-me":
+    raise RuntimeError("APP_MODE=production needs SECRET_KEY set to a long random value.")
+MIN_PASSWORD_LENGTH = 8
 
 
 def hash_password(password: str) -> str:
@@ -244,6 +253,22 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class Site(Base):
+    __tablename__ = "sites"
+
+    site_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+user_sites = Table(
+    "user_sites",
+    Base.metadata,
+    Column("user_id", String(36), ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True),
+    Column("site_id", String(36), ForeignKey("sites.site_id", ondelete="CASCADE"), primary_key=True),
+)
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -252,6 +277,9 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[UserRole] = mapped_column(_enum(UserRole, "user_role"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sites: Mapped[List["Site"]] = relationship("Site", secondary=user_sites, lazy="selectin")
 
 
 class Machine(Base):
@@ -263,6 +291,24 @@ class Machine(Base):
     status: Mapped[MachineStatus] = mapped_column(
         _enum(MachineStatus, "machine_status"), nullable=False, default=MachineStatus.ACTIVE
     )
+    site_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("sites.site_id"), nullable=True)
+    asset_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    make_model: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    retired: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)  # kept for history, hidden from reporting
+    site: Mapped[Optional["Site"]] = relationship("Site", lazy="joined")
+
+
+class AdminAudit(Base):
+    """Who changed users, sites or machines, and when."""
+
+    __tablename__ = "admin_audit"
+
+    audit_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+    actor_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    actor_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    action: Mapped[str] = mapped_column(String(60), nullable=False)
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
 
 class Ticket(Base):
@@ -452,6 +498,9 @@ U_CENTRAL = "44444444-4444-4444-8444-444444444444"
 U_MGMT = "55555555-5555-4555-8555-555555555555"
 U_PM = "66666666-6666-4666-8666-666666666666"
 U_STORE = "77777777-7777-4777-8777-777777777777"
+U_ADMIN = "88888888-8888-4888-8888-888888888888"
+SITE_A_ID = "20000000-0000-4000-8000-00000000000a"
+SITE_B_ID = "20000000-0000-4000-8000-00000000000b"
 
 
 def _m(n: int) -> str:
@@ -460,7 +509,7 @@ def _m(n: int) -> str:
 
 def sync_demo_passwords_if_needed(db: Session) -> None:
     """SQLite local DB: re-hash demo users when DEMO_PASSWORD no longer matches (e.g. after env change)."""
-    if not DATABASE_URL.startswith("sqlite"):
+    if PRODUCTION or not DATABASE_URL.startswith("sqlite"):
         return
     user = db.query(User).order_by(User.username).first()
     if not user or verify_password(DEMO_PASSWORD, user.password_hash):
@@ -471,8 +520,44 @@ def sync_demo_passwords_if_needed(db: Session) -> None:
     db.commit()
 
 
+def ensure_demo_admin() -> None:
+    """Demo databases created before the admin role existed get a demo admin account."""
+    if PRODUCTION:
+        return
+    with SessionLocal() as db:
+        if db.query(User).filter(User.role == UserRole.ADMIN).first() or not db.query(User).count():
+            return
+        db.add(User(user_id=U_ADMIN, name="Admin (Demo)", username="admin", password_hash=hash_password(DEMO_PASSWORD), role=UserRole.ADMIN))
+        db.commit()
+
+
+def seed_first_admin(db: Session) -> None:
+    """Production: create the first admin from ADMIN_USERNAME / ADMIN_PASSWORD when there are no users."""
+    if db.query(User).count() > 0:
+        return
+    username = (os.getenv("ADMIN_USERNAME") or "").strip().lower()
+    password = os.getenv("ADMIN_PASSWORD") or ""
+    if not username or len(password) < MIN_PASSWORD_LENGTH:
+        raise RuntimeError(
+            f"APP_MODE=production with an empty database needs ADMIN_USERNAME and ADMIN_PASSWORD (min {MIN_PASSWORD_LENGTH} characters)."
+        )
+    db.add(
+        User(
+            name="Administrator",
+            username=username,
+            password_hash=hash_password(password),
+            role=UserRole.ADMIN,
+            must_change_password=True,
+        )
+    )
+    db.commit()
+
+
 def seed_initial_data(db: Session) -> None:
     if db.query(User).count() > 0:
+        return
+    if PRODUCTION:
+        seed_first_admin(db)
         return
 
     now = _now()
@@ -486,7 +571,12 @@ def seed_initial_data(db: Session) -> None:
         User(user_id=U_STORE, name="Suresh Patil (Site Store)", username="suresh", password_hash=pw(), role=UserRole.SITE_STORE),
         User(user_id=U_CENTRAL, name="Ananya Nair (Central Store)", username="ananya", password_hash=pw(), role=UserRole.CENTRAL_STORE),
         User(user_id=U_MGMT, name="Rajeshwari Iyer (Management)", username="rajeshwari", password_hash=pw(), role=UserRole.MANAGEMENT),
+        User(user_id=U_ADMIN, name="Admin (Demo)", username="admin", password_hash=pw(), role=UserRole.ADMIN),
     ]
+    site_a, site_b = Site(site_id=SITE_A_ID, name="Site A"), Site(site_id=SITE_B_ID, name="Site B")
+    for u in users:  # demo staff work at both sites; management, central store and admin see every site anyway
+        if u.role not in ALL_SITE_ROLES:
+            u.sites = [site_a, site_b]
     B, A = MachineStatus.BROKEN_DOWN, MachineStatus.ACTIVE
     machines = [
         Machine(machine_id=_m(1), name="Excavator 3000 (CAT 320D)", location="Site A - Zone 1", status=B),
@@ -501,6 +591,8 @@ def seed_initial_data(db: Session) -> None:
         Machine(machine_id=_m(10), name="Dump Truck DT-22", location="Site A - Haul Road", status=B),
     ]
 
+    for m in machines:
+        m.site_id = SITE_A_ID if m.location.startswith("Site A") else SITE_B_ID
     tickets, events, files = [], [], []
     PDF_DEMO = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 120]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
     PNG_DEMO = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -669,6 +761,7 @@ def seed_initial_data(db: Session) -> None:
             closed_at=ago(hours=h - 12),
         )
 
+    db.add_all([site_a, site_b])
     db.add_all(users)
     db.add_all(machines)
     db.flush()  # parents must exist before dependent rows
@@ -718,6 +811,50 @@ def add_missing_columns() -> None:
             for name, ddl in (("event_type", "VARCHAR(50)"), ("phase", "VARCHAR(20)"), ("tone", "VARCHAR(10)"), ("payload", "TEXT")):
                 if name not in ev_cols:
                     conn.execute(text(f"ALTER TABLE ticket_events ADD COLUMN {name} {ddl}"))
+
+
+def add_account_columns() -> None:
+    """Forward migration for the user / site / machine management columns."""
+    insp = inspect(engine)
+    wanted = {
+        "users": (("is_active", "BOOLEAN NOT NULL DEFAULT TRUE"), ("must_change_password", "BOOLEAN NOT NULL DEFAULT FALSE")),
+        "machines": (
+            ("site_id", "VARCHAR(36)"),
+            ("asset_code", "VARCHAR(50)"),
+            ("make_model", "VARCHAR(120)"),
+            ("retired", "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ),
+    }
+    with engine.begin() as conn:
+        for table, columns in wanted.items():
+            if not insp.has_table(table):
+                continue
+            have = {c["name"] for c in insp.get_columns(table)}
+            for name, ddl in columns:
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+
+def backfill_sites() -> None:
+    """Databases from before sites existed: one site per 'Site X - area' prefix; existing staff keep seeing everything."""
+    with SessionLocal() as db:
+        orphans = db.query(Machine).filter(Machine.site_id.is_(None)).all()
+        if not orphans:
+            return
+        sites = {s.name: s for s in db.query(Site).all()}
+        for m in orphans:
+            name = (m.location.split(" - ", 1)[0].strip() if " - " in m.location else "") or "Main site"
+            if name not in sites:
+                sites[name] = Site(name=name)
+                db.add(sites[name])
+                db.flush()
+            m.site_id = sites[name].site_id
+        first_time = db.query(user_sites).count() == 0
+        if first_time:
+            for u in db.query(User).all():
+                if effective_role(u.role) not in ALL_SITE_ROLES:
+                    u.sites = list(sites.values())
+        db.commit()
 
 
 def _requisition_raiser_from_events(db: Session, ticket_id: str) -> Optional[str]:
@@ -841,6 +978,7 @@ async def lifespan(app: FastAPI):
     sync_postgres_enum_labels("user_role", [r.value for r in UserRole])
     sync_postgres_enum_labels("repair_venue", [v.value for v in RepairVenue])
     add_missing_columns()
+    add_account_columns()
     backfill_event_types()
     migrate_legacy_user_roles()
     backfill_requisition_by()
@@ -849,6 +987,8 @@ async def lifespan(app: FastAPI):
     with SessionLocal() as db:
         seed_initial_data(db)
         sync_demo_passwords_if_needed(db)
+    backfill_sites()
+    ensure_demo_admin()
     backfill_parts()
     yield
 
@@ -1094,8 +1234,9 @@ def get_current_user(authorization: Optional[str] = Header(default=None), db: Se
     scheme, _, token = (authorization or "").partition(" ")
     user_id = read_token(token) if scheme.lower() == "bearer" else None
     user = db.get(User, user_id) if user_id else None
-    if not user:
+    if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="Please log in again.")
+    db.info["user"] = user  # lets get_ticket enforce site access without threading the user through every route
     return user
 
 
@@ -1129,7 +1270,27 @@ TASK_STATUSES_BY_ROLE: dict[UserRole, tuple[TicketStatus, ...]] = {
     UserRole.SITE_STORE: (S.IN_TRANSIT,),
     UserRole.CENTRAL_STORE: (S.PENDING_DISPATCH,),
     UserRole.MANAGEMENT: (S.PENDING_APPROVAL,),
+    UserRole.ADMIN: (),
 }
+
+# These roles see every site. Everyone else only sees the sites an administrator assigned to them.
+ALL_SITE_ROLES = (UserRole.ADMIN, UserRole.MANAGEMENT, UserRole.CENTRAL_STORE)
+
+
+def visible_site_ids(user: User) -> Optional[set]:
+    """None means every site."""
+    if effective_role(user.role) in ALL_SITE_ROLES:
+        return None
+    return {s.site_id for s in user.sites}
+
+
+def machine_visible(user: User, machine: Optional[Machine]) -> bool:
+    ids = visible_site_ids(user)
+    return ids is None or (machine is not None and machine.site_id in ids)
+
+
+def ticket_visible(user: User, ticket: Ticket) -> bool:
+    return machine_visible(user, ticket.machine)
 
 STAGE_LABELS: dict[str, str] = {
     "pending_inspection": "Awaiting inspection",
@@ -1205,7 +1366,8 @@ def migrate_legacy_user_roles() -> None:
 
 def get_ticket(db: Session, ticket_id: str) -> Ticket:
     ticket = db.get(Ticket, ticket_id)
-    if not ticket:
+    user = db.info.get("user")
+    if not ticket or (user is not None and not ticket_visible(user, ticket)):
         raise HTTPException(status_code=404, detail="Ticket not found.")
     return ticket
 
@@ -1367,7 +1529,13 @@ def close_cleared(db: Session, ticket: Ticket, actor: User) -> None:
 
 
 def user_payload(u: User) -> dict:
-    return {"user_id": u.user_id, "name": u.name, "role": u.role.value}
+    return {
+        "user_id": u.user_id,
+        "name": u.name,
+        "role": u.role.value,
+        "must_change_password": bool(u.must_change_password),
+        "sites": [s.name for s in sorted(u.sites, key=lambda s: s.name)],
+    }
 
 
 # ============================================================================
@@ -1379,7 +1547,7 @@ def user_payload(u: User) -> dict:
 def public_config() -> dict:
     """Unauthenticated metadata for the login screen (demo password only on local SQLite)."""
     out: dict = {"app_version": APP_UI_VERSION}
-    if DATABASE_URL.startswith("sqlite"):
+    if DATABASE_URL.startswith("sqlite") and not PRODUCTION:
         out["demo_username"] = "ramesh"
         out["demo_password"] = DEMO_PASSWORD
     return out
@@ -1390,22 +1558,54 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict:
     user = db.query(User).filter(User.username == payload.username.strip().lower()).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Wrong username or password.")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="This account is switched off. Ask your administrator.")
     return {"token": make_token(user.user_id), "user": user_payload(user)}
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., max_length=200)
+    new_password: str = Field(..., max_length=200)
+
+
+@app.post("/api/auth/change-password")
+def change_password(payload: ChangePasswordRequest, me: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+    if not verify_password(payload.current_password, me.password_hash):
+        raise HTTPException(status_code=422, detail="Your current password is not right.")
+    if len(payload.new_password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status_code=422, detail=f"Use at least {MIN_PASSWORD_LENGTH} characters for the new password.")
+    if payload.new_password == payload.current_password:
+        raise HTTPException(status_code=422, detail="Choose a password different from the current one.")
+    me.password_hash = hash_password(payload.new_password)
+    me.must_change_password = False
+    db.commit()
+    return {"ok": True}
 
 
 @app.get("/api/bootstrap")
 def get_bootstrap_data(me: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
     """Current user, machines and all tickets (one call keeps every device in sync)."""
-    machines = db.query(Machine).all()
-    tickets = db.query(Ticket).options(selectinload(Ticket.files), selectinload(Ticket.parts)).order_by(Ticket.created_at.desc()).all()
+    machines = [m for m in db.query(Machine).all() if machine_visible(me, m)]
+    tickets = [
+        t
+        for t in db.query(Ticket).options(selectinload(Ticket.files), selectinload(Ticket.parts), selectinload(Ticket.machine)).order_by(Ticket.created_at.desc()).all()
+        if ticket_visible(me, t)
+    ]
     ticket_payloads = [TicketResponse.model_validate(t).model_dump(mode="json") for t in tickets]
     queue = set(task_statuses_for_role(me.role))
     my_tasks = [p for t, p in zip(tickets, ticket_payloads) if ticket_in_my_queue(me, t)]
     return {
         "me": user_payload(me),
-        "users": [user_payload(u) for u in db.query(User).all()],
+        "users": [user_payload(u) for u in db.query(User).all()],  # inactive users stay: old history still names them
         "machines": [
-            {"machine_id": m.machine_id, "name": m.name, "location": m.location, "status": m.status.value}
+            {
+                "machine_id": m.machine_id,
+                "name": m.name,
+                "location": m.location,
+                "status": m.status.value,
+                "retired": bool(m.retired),
+                "site": m.site.name if m.site else None,
+            }
             for m in machines
         ],
         # Only management and the P&M In-charge may see every breakdown (Board, history, machine history).
@@ -1415,6 +1615,7 @@ def get_bootstrap_data(me: User = Depends(get_current_user), db: Session = Depen
         "my_tasks": my_tasks,
         "stage_labels": STAGE_LABELS,
         "app_version": APP_UI_VERSION,
+        "demo_mode": not PRODUCTION,
         "server_time": _now().isoformat(),  # lets the UI correct for a wrong device clock
     }
 
@@ -1427,8 +1628,10 @@ def create_ticket(
     db: Session = Depends(get_db),
 ) -> TicketResponse:
     machine = db.get(Machine, payload.machine_id)
-    if not machine:
+    if not machine or not machine_visible(reporter, machine):
         raise HTTPException(status_code=404, detail="Machine not found.")
+    if machine.retired:
+        raise HTTPException(status_code=409, detail=f"{machine.name} is retired and cannot be reported.")
     existing = (
         db.query(Ticket)
         .filter(Ticket.machine_id == payload.machine_id, Ticket.status.notin_([S.CLEARED, S.CLOSED]))
@@ -1890,6 +2093,7 @@ def download_file(file_id: str, _: User = Depends(get_current_user), db: Session
     record = db.get(TicketFile, file_id)
     if not record:
         raise HTTPException(status_code=404, detail="File not found.")
+    get_ticket(db, record.ticket_id)  # 404s when the file belongs to a site this user cannot see
     return Response(
         content=record.data,
         media_type=record.content_type,
@@ -1979,7 +2183,7 @@ _PART_STATE_TEXT = {
 
 
 def _event_csv_rows(
-    db: Session, ticket_id: Optional[str] = None
+    db: Session, ticket_id: Optional[str] = None, user: Optional[User] = None
 ) -> tuple[list[str], list[list]]:
     """History export: who did what and when, in words. Internal codes and raw JSON are left out."""
     q = (
@@ -1994,6 +2198,8 @@ def _event_csv_rows(
     header = ["ticket_id", "machine_name", "time", "event", "part", "stage_after", "done_by", "note", "expected_by"]
     rows: list[list] = []
     for ev, machine, actor in q.all():
+        if user is not None and not machine_visible(user, machine):
+            continue
         facts = json.loads(ev.payload) if ev.payload else {}
         kind = ev.event_type or classify_event(ev.from_status, ev.to_status)[0]
         rows.append(
@@ -2029,7 +2235,7 @@ def _parts_summary(t: Ticket) -> tuple[str, str]:
 @app.get("/api/export/tickets.csv")
 def export_tickets_csv(
     include_closed: bool = True,
-    _: User = Depends(require_roles(*BOARD_ROLES)),
+    me: User = Depends(require_roles(*BOARD_ROLES)),
     db: Session = Depends(get_db),
 ) -> Response:
     """Breakdown register — one row per ticket (management / P&M In-charge)."""
@@ -2038,7 +2244,7 @@ def export_tickets_csv(
     ).order_by(Ticket.created_at.desc())
     if not include_closed:
         q = q.filter(Ticket.status != S.CLOSED)
-    tickets = q.all()
+    tickets = [t for t in q.all() if ticket_visible(me, t)]
     # One row per breakdown. Only what the workflow actually records: no cost/invoice fields (nothing
     # collects them), no copy of the problem as "root cause", no ticket-level supply details (see parts).
     header = [
@@ -2073,7 +2279,7 @@ def export_tickets_csv(
             [
                 t.ticket_id,
                 machine.name if machine else "",
-                machine.location if machine else "",
+                machine_where(machine),
                 STAGE_LABELS.get(t.status.value, t.status.value),
                 _iso_dt(t.created_at),
                 reporter.name if reporter else t.reported_by,
@@ -2097,9 +2303,9 @@ def export_tickets_csv(
 
 
 @app.get("/api/export/events.csv")
-def export_events_csv(_: User = Depends(require_roles(*BOARD_ROLES)), db: Session = Depends(get_db)) -> Response:
+def export_events_csv(me: User = Depends(require_roles(*BOARD_ROLES)), db: Session = Depends(get_db)) -> Response:
     """Full activity log — every ticket_events row."""
-    header, rows = _event_csv_rows(db)
+    header, rows = _event_csv_rows(db, user=me)
     return _csv_response("siteguard-activity-log.csv", header, rows)
 
 
@@ -2108,23 +2314,24 @@ def export_ticket_events_csv(
     ticket_id: str, _: User = Depends(require_roles(*BOARD_ROLES)), db: Session = Depends(get_db)
 ) -> Response:
     get_ticket(db, ticket_id)
-    header, rows = _event_csv_rows(db, ticket_id=ticket_id)
+    header, rows = _event_csv_rows(db, ticket_id=ticket_id)  # site rule already enforced by get_ticket
     return _csv_response(f"siteguard-history-{ticket_id[:8]}.csv", header, rows)
 
 
 @app.get("/api/export/machines.csv")
 def export_machines_csv(
     months: int = 12,
-    _: User = Depends(require_roles(*BOARD_ROLES)),
+    me: User = Depends(require_roles(*BOARD_ROLES)),
     db: Session = Depends(get_db),
 ) -> Response:
     """Per-machine breakdown summary for the last N months (default 12)."""
     months = max(1, min(months, 60))
     since = _now() - timedelta(days=months * 30)
-    machines = db.query(Machine).order_by(Machine.name).all()
+    machines = [m for m in db.query(Machine).order_by(Machine.name).all() if machine_visible(me, m)]
     tickets = [
         TicketResponse.model_validate(t)
         for t in db.query(Ticket).filter(Ticket.created_at >= since).all()
+        if ticket_visible(me, t)
     ]
     by_machine: dict[str, list[TicketResponse]] = {}
     for t in tickets:
@@ -2148,7 +2355,7 @@ def export_machines_csv(
         rows.append(
             [
                 m.name,
-                m.location,
+                machine_where(m),
                 "Broken down" if m.status == MachineStatus.BROKEN_DOWN else "Running",
                 len(list_t),
                 open_n,
@@ -2161,10 +2368,10 @@ def export_machines_csv(
 
 @app.get("/api/export/stage-metrics.csv")
 def export_stage_metrics_csv(
-    _: User = Depends(require_roles(*BOARD_ROLES)), db: Session = Depends(get_db)
+    me: User = Depends(require_roles(*BOARD_ROLES)), db: Session = Depends(get_db)
 ) -> Response:
     """Open counts, SLA breaches and average time per workflow stage."""
-    tickets = [TicketResponse.model_validate(t) for t in db.query(Ticket).options(selectinload(Ticket.files), selectinload(Ticket.parts)).all()]
+    tickets = [TicketResponse.model_validate(t) for t in db.query(Ticket).options(selectinload(Ticket.files), selectinload(Ticket.parts)).all() if ticket_visible(me, t)]
     in_stage: dict[str, int] = {s.value: 0 for s in TicketStatus if s != S.CLOSED}
     overdue: dict[str, int] = {}
     for t in tickets:
@@ -2173,7 +2380,7 @@ def export_stage_metrics_csv(
         in_stage[t.status.value] += 1
         if t.is_overdue:
             overdue[t.status.value] = overdue.get(t.status.value, 0) + 1
-    stage_avg = stage_average_hours(db)
+    stage_avg = stage_average_hours(db, None if visible_site_ids(me) is None else {t.ticket_id for t in tickets})
     header = ["stage", "open_count", "overdue_count", "avg_hours_in_stage"]
     rows: list[list] = []
     for stage in in_stage:
@@ -2192,6 +2399,7 @@ def export_stage_metrics_csv(
 def get_ticket_events(
     ticket_id: str, _: User = Depends(require_roles(*BOARD_ROLES)), db: Session = Depends(get_db)
 ) -> list:
+    get_ticket(db, ticket_id)  # same site rule as everywhere else
     rows = (
         db.query(TicketEvent, User.name, User.role)
         .join(User, User.user_id == TicketEvent.actor_id)
@@ -2219,24 +2427,29 @@ def get_ticket_events(
 
 @app.post("/api/reset-demo")
 def reset_demo(_: User = Depends(require_roles(UserRole.MANAGEMENT)), db: Session = Depends(get_db)) -> dict:
-    """Wipes all data and re-seeds the demo set. Disable with DEMO_RESET=0."""
-    if os.getenv("DEMO_RESET", "1") == "0":
+    """Wipes all data and re-seeds the demo set. Disable with DEMO_RESET=0; always off in production."""
+    if PRODUCTION or os.getenv("DEMO_RESET", "1") == "0":
         raise HTTPException(status_code=403, detail="Demo reset is disabled.")
     db.query(TicketFile).delete()
     db.query(TicketEvent).delete()
     db.query(TicketPart).delete()
     db.query(Ticket).delete()
     db.query(Machine).delete()
+    db.execute(user_sites.delete())
     db.query(User).delete()
+    db.query(Site).delete()
+    db.query(AdminAudit).delete()
     db.commit()
     seed_initial_data(db)
     backfill_parts()
     return {"ok": True}
 
 
-def stage_average_hours(db: Session) -> dict:
+def stage_average_hours(db: Session, ticket_ids: Optional[set] = None) -> dict:
     """Average hours tickets spent in each stage, from completed stays in the event log."""
     events = db.query(TicketEvent).order_by(TicketEvent.ticket_id, TicketEvent.created_at, TicketEvent.event_id).all()
+    if ticket_ids is not None:
+        events = [e for e in events if e.ticket_id in ticket_ids]
     totals: dict = {}
     for prev, nxt in zip(events, events[1:]):
         if prev.ticket_id != nxt.ticket_id:
@@ -2249,8 +2462,10 @@ def stage_average_hours(db: Session) -> dict:
 
 
 @app.get("/api/dashboard/metrics")
-def get_dashboard_metrics(_: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
-    tickets = [TicketResponse.model_validate(t) for t in db.query(Ticket).options(selectinload(Ticket.files), selectinload(Ticket.parts)).all()]
+def get_dashboard_metrics(me: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+    visible = [t for t in db.query(Ticket).options(selectinload(Ticket.files), selectinload(Ticket.parts)).all() if ticket_visible(me, t)]
+    tickets = [TicketResponse.model_validate(t) for t in visible]
+    broken_machines = sum(1 for m in db.query(Machine).filter(Machine.status == MachineStatus.BROKEN_DOWN).all() if machine_visible(me, m))
     open_stages = [s.value for s in TicketStatus if s != S.CLOSED]
     in_stage = {s: 0 for s in open_stages}
     overdue: dict = {}
@@ -2264,18 +2479,394 @@ def get_dashboard_metrics(_: User = Depends(get_current_user), db: Session = Dep
     cleared = [t for t in tickets if t.cleared_at]
     closed = [t for t in tickets if t.status == S.CLOSED]
     return {
-        "total_machines_broken": db.query(func.count(Machine.machine_id))
-        .filter(Machine.status == MachineStatus.BROKEN_DOWN)
-        .scalar()
-        or 0,
+        "total_machines_broken": broken_machines,
         "tickets_by_stage": in_stage,
         "overdue_by_stage": overdue,
         "average_downtime_hours": round(sum(t.downtime_hours for t in cleared) / len(cleared), 2) if cleared else None,
         "cleared_tickets": len(cleared),
         "closed_tickets": len(closed),
         "total_repair_cost": round(sum(t.repair_cost or 0 for t in closed), 2),
-        "stage_average_hours": stage_average_hours(db),
+        "stage_average_hours": stage_average_hours(db, None if visible_site_ids(me) is None else {t.ticket_id for t in visible}),
     }
+
+
+# ============================================================================
+# Administration: users, sites, machines (admin role only)
+# ============================================================================
+
+ADMIN_ONLY = Depends(require_roles(UserRole.ADMIN))
+_USERNAME_RE = r"^[a-z0-9][a-z0-9._-]{2,49}$"
+
+
+def audit(db: Session, actor: User, action: str, detail: str) -> None:
+    db.add(AdminAudit(actor_id=actor.user_id, actor_name=actor.name, action=action, detail=detail))
+
+
+def _sites_by_ids(db: Session, ids: list[str]) -> list[Site]:
+    found = db.query(Site).filter(Site.site_id.in_(ids)).all() if ids else []
+    if len(found) != len(set(ids)):
+        raise HTTPException(status_code=422, detail="One of the selected sites does not exist.")
+    return found
+
+
+def _check_role_sites(role: UserRole, sites: list) -> None:
+    if role not in ALL_SITE_ROLES and not sites:
+        raise HTTPException(status_code=422, detail="Pick at least one site for this role. They only see the sites they are given.")
+
+
+def machine_where(m: Optional[Machine]) -> str:
+    """'Site - area', unless the area already starts with the site name."""
+    if m is None:
+        return ""
+    if m.site and not m.location.lower().startswith(m.site.name.lower()):
+        return f"{m.site.name} - {m.location}"
+    return m.location
+
+
+def _admin_user_row(u: User) -> dict:
+    return {
+        "user_id": u.user_id,
+        "name": u.name,
+        "username": u.username,
+        "role": u.role.value,
+        "is_active": bool(u.is_active),
+        "must_change_password": bool(u.must_change_password),
+        "all_sites": effective_role(u.role) in ALL_SITE_ROLES,
+        "site_ids": [s.site_id for s in u.sites],
+    }
+
+
+def _admin_machine_row(m: Machine) -> dict:
+    return {
+        "machine_id": m.machine_id,
+        "name": m.name,
+        "location": m.location,
+        "site_id": m.site_id,
+        "site": m.site.name if m.site else None,
+        "asset_code": m.asset_code or "",
+        "make_model": m.make_model or "",
+        "status": m.status.value,
+        "retired": bool(m.retired),
+    }
+
+
+def _active_admin_count(db: Session, excluding: Optional[str] = None) -> int:
+    q = db.query(User).filter(User.role == UserRole.ADMIN, User.is_active.is_(True))
+    if excluding:
+        q = q.filter(User.user_id != excluding)
+    return q.count()
+
+
+class AdminUserCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    username: str = Field(..., pattern=_USERNAME_RE)
+    role: UserRole
+    site_ids: List[str] = []
+    password: Optional[str] = Field(default=None, max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Enter the person's name.")
+        return v
+
+
+class AdminUserUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    role: Optional[UserRole] = None
+    site_ids: Optional[List[str]] = None
+    is_active: Optional[bool] = None
+
+
+class AdminSiteCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+
+
+class AdminSiteUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    active: Optional[bool] = None
+
+
+class AdminMachineCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    location: str = Field(..., min_length=1, max_length=255)
+    site_id: str
+    asset_code: Optional[str] = Field(default=None, max_length=50)
+    make_model: Optional[str] = Field(default=None, max_length=120)
+
+
+class AdminMachineUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    location: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    site_id: Optional[str] = None
+    asset_code: Optional[str] = Field(default=None, max_length=50)
+    make_model: Optional[str] = Field(default=None, max_length=120)
+    retired: Optional[bool] = None
+
+
+class AdminMachineImport(BaseModel):
+    csv: str = Field(..., max_length=2_000_000)
+
+
+@app.get("/api/admin/overview")
+def admin_overview(_: User = ADMIN_ONLY, db: Session = Depends(get_db)) -> dict:
+    users = db.query(User).order_by(User.name).all()
+    sites = db.query(Site).order_by(Site.name).all()
+    machines = db.query(Machine).order_by(Machine.name).all()
+    log = db.query(AdminAudit).order_by(AdminAudit.audit_id.desc()).limit(50).all()
+    return {
+        "users": [_admin_user_row(u) for u in users],
+        "sites": [
+            {
+                "site_id": s.site_id,
+                "name": s.name,
+                "active": bool(s.active),
+                "machines": sum(1 for m in machines if m.site_id == s.site_id and not m.retired),
+                "users": sum(1 for u in users if any(x.site_id == s.site_id for x in u.sites)),
+            }
+            for s in sites
+        ],
+        "machines": [_admin_machine_row(m) for m in machines],
+        "roles": [r.value for r in UserRole],
+        "all_site_roles": [r.value for r in ALL_SITE_ROLES],
+        "min_password_length": MIN_PASSWORD_LENGTH,
+        "audit": [{"at": as_utc(a.at).isoformat(), "by": a.actor_name, "action": a.action, "detail": a.detail} for a in log],
+    }
+
+
+@app.post("/api/admin/users", status_code=status.HTTP_201_CREATED)
+def admin_create_user(payload: AdminUserCreate, me: User = ADMIN_ONLY, db: Session = Depends(get_db)) -> dict:
+    username = payload.username.strip().lower()
+    if db.query(User).filter(User.username == username).first():
+        raise HTTPException(status_code=409, detail=f"The username '{username}' is already taken.")
+    sites = _sites_by_ids(db, payload.site_ids)
+    _check_role_sites(payload.role, sites)
+    if payload.password is not None and len(payload.password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status_code=422, detail=f"Use at least {MIN_PASSWORD_LENGTH} characters, or leave the password blank to generate one.")
+    password = payload.password or secrets.token_urlsafe(9)
+    user = User(
+        name=payload.name,
+        username=username,
+        password_hash=hash_password(password),
+        role=payload.role,
+        must_change_password=True,
+        sites=sites,
+    )
+    db.add(user)
+    audit(db, me, "user.create", f"{username} as {payload.role.value}")
+    db.commit()
+    return {"user": _admin_user_row(user), "temporary_password": password}
+
+
+@app.put("/api/admin/users/{user_id}")
+def admin_update_user(user_id: str, payload: AdminUserUpdate, me: User = ADMIN_ONLY, db: Session = Depends(get_db)) -> dict:
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    changes: list[str] = []
+    new_role = payload.role if payload.role is not None else user.role
+    if user.user_id == me.user_id and (new_role != UserRole.ADMIN or payload.is_active is False):
+        raise HTTPException(status_code=409, detail="You cannot switch off or demote your own admin account.")
+    leaving_admin = user.role == UserRole.ADMIN and (new_role != UserRole.ADMIN or payload.is_active is False)
+    if leaving_admin and _active_admin_count(db, excluding=user.user_id) == 0:
+        raise HTTPException(status_code=409, detail="There must be at least one active administrator.")
+    if payload.site_ids is not None:
+        sites = _sites_by_ids(db, payload.site_ids)
+    else:
+        sites = list(user.sites)
+    _check_role_sites(new_role, sites)
+    if payload.name is not None and payload.name.strip() and payload.name.strip() != user.name:
+        user.name = payload.name.strip()
+        changes.append("name")
+    if new_role != user.role:
+        changes.append(f"role {user.role.value} -> {new_role.value}")
+        user.role = new_role
+    if payload.site_ids is not None:
+        user.sites = sites
+        changes.append("sites: " + (", ".join(sorted(s.name for s in sites)) or "none"))
+    if payload.is_active is not None and payload.is_active != user.is_active:
+        user.is_active = payload.is_active
+        changes.append("switched on" if payload.is_active else "switched off")
+    if changes:
+        audit(db, me, "user.update", f"{user.username}: " + "; ".join(changes))
+    db.commit()
+    return {"user": _admin_user_row(user)}
+
+
+@app.post("/api/admin/users/{user_id}/reset-password")
+def admin_reset_password(user_id: str, me: User = ADMIN_ONLY, db: Session = Depends(get_db)) -> dict:
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    password = secrets.token_urlsafe(9)
+    user.password_hash = hash_password(password)
+    user.must_change_password = True
+    audit(db, me, "user.reset_password", user.username)
+    db.commit()
+    return {"user": _admin_user_row(user), "temporary_password": password}
+
+
+@app.post("/api/admin/sites", status_code=status.HTTP_201_CREATED)
+def admin_create_site(payload: AdminSiteCreate, me: User = ADMIN_ONLY, db: Session = Depends(get_db)) -> dict:
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Enter the site name.")
+    if db.query(Site).filter(func.lower(Site.name) == name.lower()).first():
+        raise HTTPException(status_code=409, detail=f"A site called '{name}' already exists.")
+    site = Site(name=name)
+    db.add(site)
+    audit(db, me, "site.create", name)
+    db.commit()
+    return {"site_id": site.site_id, "name": site.name}
+
+
+@app.put("/api/admin/sites/{site_id}")
+def admin_update_site(site_id: str, payload: AdminSiteUpdate, me: User = ADMIN_ONLY, db: Session = Depends(get_db)) -> dict:
+    site = db.get(Site, site_id)
+    if not site:
+        raise HTTPException(status_code=404, detail="Site not found.")
+    changes = []
+    if payload.name is not None and payload.name.strip() and payload.name.strip() != site.name:
+        new = payload.name.strip()
+        if db.query(Site).filter(func.lower(Site.name) == new.lower(), Site.site_id != site.site_id).first():
+            raise HTTPException(status_code=409, detail=f"A site called '{new}' already exists.")
+        changes.append(f"renamed {site.name} -> {new}")
+        site.name = new
+    if payload.active is not None and payload.active != site.active:
+        site.active = payload.active
+        changes.append("switched on" if payload.active else "switched off")
+    if changes:
+        audit(db, me, "site.update", f"{site.name}: " + "; ".join(changes))
+    db.commit()
+    return {"site_id": site.site_id, "name": site.name, "active": bool(site.active)}
+
+
+def _validated_site(db: Session, site_id: str) -> Site:
+    site = db.get(Site, site_id)
+    if not site:
+        raise HTTPException(status_code=422, detail="Pick a site for this machine.")
+    return site
+
+
+@app.post("/api/admin/machines", status_code=status.HTTP_201_CREATED)
+def admin_create_machine(payload: AdminMachineCreate, me: User = ADMIN_ONLY, db: Session = Depends(get_db)) -> dict:
+    site = _validated_site(db, payload.site_id)
+    code = (payload.asset_code or "").strip() or None
+    if code and db.query(Machine).filter(func.lower(Machine.asset_code) == code.lower()).first():
+        raise HTTPException(status_code=409, detail=f"Asset code '{code}' is already used by another machine.")
+    machine = Machine(
+        name=payload.name.strip(),
+        location=payload.location.strip(),
+        site_id=site.site_id,
+        asset_code=code,
+        make_model=(payload.make_model or "").strip() or None,
+        status=MachineStatus.ACTIVE,
+    )
+    db.add(machine)
+    audit(db, me, "machine.create", f"{machine.name} ({site.name})")
+    db.commit()
+    return _admin_machine_row(machine)
+
+
+@app.put("/api/admin/machines/{machine_id}")
+def admin_update_machine(machine_id: str, payload: AdminMachineUpdate, me: User = ADMIN_ONLY, db: Session = Depends(get_db)) -> dict:
+    machine = db.get(Machine, machine_id)
+    if not machine:
+        raise HTTPException(status_code=404, detail="Machine not found.")
+    changes = []
+    if payload.name is not None and payload.name.strip():
+        machine.name = payload.name.strip()
+        changes.append("name")
+    if payload.location is not None and payload.location.strip():
+        machine.location = payload.location.strip()
+        changes.append("location")
+    if payload.site_id is not None and payload.site_id != machine.site_id:
+        machine.site_id = _validated_site(db, payload.site_id).site_id
+        changes.append("site")
+    if payload.asset_code is not None:
+        code = payload.asset_code.strip() or None
+        if code and db.query(Machine).filter(func.lower(Machine.asset_code) == code.lower(), Machine.machine_id != machine.machine_id).first():
+            raise HTTPException(status_code=409, detail=f"Asset code '{code}' is already used by another machine.")
+        machine.asset_code = code
+        changes.append("asset code")
+    if payload.make_model is not None:
+        machine.make_model = payload.make_model.strip() or None
+        changes.append("make / model")
+    if payload.retired is not None and payload.retired != machine.retired:
+        if payload.retired and machine.status == MachineStatus.BROKEN_DOWN:
+            raise HTTPException(status_code=409, detail=f"{machine.name} has an open breakdown. Finish it before retiring the machine.")
+        machine.retired = payload.retired
+        changes.append("retired" if payload.retired else "back in service")
+    if changes:
+        audit(db, me, "machine.update", f"{machine.name}: " + ", ".join(changes))
+    db.commit()
+    db.refresh(machine)
+    return _admin_machine_row(machine)
+
+
+@app.post("/api/admin/machines/import")
+def admin_import_machines(payload: AdminMachineImport, me: User = ADMIN_ONLY, db: Session = Depends(get_db)) -> dict:
+    """CSV columns: name, location, site (required); asset_code, make_model (optional). All rows or none."""
+    reader = csv.DictReader(io.StringIO(payload.csv.lstrip("\ufeff")))
+    headers = {(h or "").strip().lower() for h in (reader.fieldnames or [])}
+    missing = {"name", "location", "site"} - headers
+    if missing:
+        raise HTTPException(status_code=422, detail="The file needs these columns: name, location, site. Missing: " + ", ".join(sorted(missing)) + ".")
+    rows = [{(k or "").strip().lower(): (v or "").strip() for k, v in r.items()} for r in reader]
+    if not rows:
+        raise HTTPException(status_code=422, detail="The file has no machines in it.")
+    if len(rows) > 500:
+        raise HTTPException(status_code=422, detail="Import up to 500 machines at a time.")
+    sites = {s.name.lower(): s for s in db.query(Site).all()}
+    seen_codes = {m.asset_code.lower() for m in db.query(Machine).all() if m.asset_code}
+    seen_names = {(m.name.lower(), m.site_id) for m in db.query(Machine).all()}
+    errors: list[str] = []
+    new_sites: dict[str, Site] = {}
+    plan: list[tuple[dict, str]] = []
+    for i, r in enumerate(rows, start=2):  # row 1 is the header
+        if not (r.get("name") and r.get("location") and r.get("site")):
+            errors.append(f"Row {i}: name, location and site are all required.")
+            continue
+        key = r["site"].lower()
+        site = sites.get(key) or new_sites.get(key)
+        if site is None:
+            site = Site(name=r["site"])
+            new_sites[key] = site
+        code = (r.get("asset_code") or "").lower()
+        if code and code in seen_codes:
+            errors.append(f"Row {i}: asset code '{r['asset_code']}' is already used.")
+            continue
+        sid = site.site_id  # None for a new site until it is saved
+        ident = (r["name"].lower(), sid or key)
+        if ident in seen_names:
+            errors.append(f"Row {i}: '{r['name']}' already exists at {site.name}.")
+            continue
+        if code:
+            seen_codes.add(code)
+        seen_names.add(ident)
+        plan.append((r, key))
+    if errors:
+        return {"created": 0, "sites_created": 0, "errors": errors[:50]}
+    for s in new_sites.values():
+        db.add(s)
+    db.flush()
+    sites.update(new_sites)
+    for r, key in plan:
+        db.add(
+            Machine(
+                name=r["name"],
+                location=r["location"],
+                site_id=sites[key].site_id,
+                asset_code=r.get("asset_code") or None,
+                make_model=r.get("make_model") or None,
+                status=MachineStatus.ACTIVE,
+            )
+        )
+    audit(db, me, "machine.import", f"{len(plan)} machines, {len(new_sites)} new sites")
+    db.commit()
+    return {"created": len(plan), "sites_created": len(new_sites), "errors": []}
 
 
 # Serve static files & root UI

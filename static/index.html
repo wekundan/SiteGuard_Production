@@ -1320,6 +1320,7 @@
         <div id="user-bar" class="hidden flex items-center min-w-0 gap-2 justify-end">
           <span id="user-label" class="text-xs font-medium truncate min-w-0 max-w-[6.5rem] sm:max-w-[10rem]" style="color:#b8c5d3;"></span>
           <button id="btn-reset-demo" type="button" class="hidden btn btn-ghost whitespace-nowrap">Reset demo</button>
+          <button id="btn-account" type="button" class="btn btn-ghost whitespace-nowrap">Password</button>
           <button id="btn-logout" type="button" class="btn btn-ghost whitespace-nowrap">Log out</button>
         </div>
         <button type="button" id="btn-goto-login" class="btn btn-primary">Sign in</button>
@@ -1413,6 +1414,10 @@
         </form>
       </div>
     </section>
+
+    <section id="view-admin" class="space-y-5 hidden"></section>
+
+    <section id="view-account" class="max-w-md mx-auto hidden"></section>
 
     <section id="view-tasks" class="max-w-lg mx-auto space-y-4 hidden" aria-live="polite"></section>
 
@@ -1536,11 +1541,12 @@
       mech_engineer: ["pending_local_purchase"], pm_incharge: ["pending_local_purchase"],
       site_store: ["in_transit"], central_store: ["pending_dispatch"]
     };
-    const VIEW_LABEL = { report: "Report", tasks: "My tasks", board: "Board", dashboard: "Overview" };
+    const VIEW_LABEL = { report: "Report", tasks: "My tasks", board: "Board", dashboard: "Overview", admin: "Admin" };
 
     function viewsFor(role) {
       const r = effectiveRole(role);
       const v = [];
+      if (r === "admin") v.push("admin");
       if (r === "site_office" || r === "deo") v.push("report");
       if (taskStatusesForRole(r).length) v.push("tasks");
       // Board (all breakdowns + history) and Dashboard are for management and the P&M In-charge only;
@@ -1755,7 +1761,9 @@
         state.clockOffset = new Date(data.server_time).getTime() - (sentAt + Date.now()) / 2;
       }
       state.me = data.me;
-      state.machines = data.machines;
+      // Show "Site - area" everywhere, unless the area already starts with the site name.
+      state.machines = data.machines.map((m) => (m.site && !m.location.toLowerCase().startsWith(m.site.toLowerCase()) ? { ...m, location: `${m.site} - ${m.location}` } : m));
+      state.demoMode = data.demo_mode !== false;
       state.tickets = data.tickets;
       state.taskStatuses = data.task_statuses || null;
       state.myTasks = Array.isArray(data.my_tasks) ? data.my_tasks : null;
@@ -2004,6 +2012,7 @@
       stopLoginFx();
       localStorage.removeItem(TOKEN_KEY);
       state.me = null;
+      state.admin = null; state.adminNote = null; state.accountMsg = null;
       state.lastServerSignature = "";
       // Nothing from the previous user (confirmations, half-typed text, selected files) may show for the next one.
       Object.assign(state, { acks: {}, cardErrors: {}, optimistic: {}, busy: {}, drafts: {}, pendingUploads: {}, pendingUploadLists: {},
@@ -2022,7 +2031,7 @@
       document.body.classList.add("signed-in");
       ["main-wrapper", "main-nav", "user-bar", "fleet-strip"].forEach((id) => $(id).classList.remove("hidden"));
       $("user-label").textContent = state.me.name;
-      $("btn-reset-demo").classList.toggle("hidden", state.me.role !== "management");
+      $("btn-reset-demo").classList.toggle("hidden", state.me.role !== "management" || !state.demoMode);
       renderAll();
     }
 
@@ -2043,15 +2052,19 @@
       if (!state.me) return;
       state.lastRenderAt = Date.now();
       const views = viewsFor(state.me.role);
-      if (!views.includes(state.activeView)) state.activeView = views[0];
+      if (state.me.must_change_password) state.activeView = "account"; // a temporary password must be replaced first
+      else if (!views.includes(state.activeView) && state.activeView !== "account") state.activeView = views[0];
 
       const taskCount = tasksFor(state.me.role).length;
-      $("nav-tabs").innerHTML = views.map((v) => {
+      $("nav-tabs").innerHTML = state.me.must_change_password ? "" : views.map((v) => {
         const badge = v === "tasks" && taskCount ? `<span class="count">${taskCount}</span>` : "";
         return `<button type="button" data-view-tab="${v}" class="tab ${v === state.activeView ? "active" : ""}">${VIEW_LABEL[v]} ${badge}</button>`;
       }).join("");
 
-      ["report", "tasks", "board", "dashboard"].forEach((v) => $(`view-${v}`).classList.toggle("hidden", v !== state.activeView));
+      ["report", "tasks", "board", "dashboard", "admin", "account"].forEach((v) => $(`view-${v}`).classList.toggle("hidden", v !== state.activeView));
+      $("fleet-strip").classList.toggle("hidden", effectiveRole(state.me.role) === "admin" || !!state.me.must_change_password);
+      if (state.activeView === "admin") renderAdmin();
+      if (state.activeView === "account") renderAccount();
       if (state.activeView === "report") renderReport();
       if (state.activeView === "tasks") renderTasks();
       if (state.activeView === "board") renderBoard();
@@ -2081,14 +2094,15 @@
 
     function renderReport() {
       const sel = $("select-machine");
-      const active = state.machines.filter((m) => m.status === "active");
-      if (!getMachine(state.selectedMachineId) || getMachine(state.selectedMachineId).status !== "active") {
+      const reportable = state.machines.filter((m) => !m.retired); // retired machines stay in history, not in this list
+      const active = reportable.filter((m) => m.status === "active");
+      if (!getMachine(state.selectedMachineId) || getMachine(state.selectedMachineId).status !== "active" || getMachine(state.selectedMachineId).retired) {
         state.selectedMachineId = active[0] ? active[0].machine_id : "";
       }
       if (!active.length) {
         sel.innerHTML = `<option value="">All machines are currently broken down</option>`;
       } else {
-        sel.innerHTML = state.machines.map((m) =>
+        sel.innerHTML = reportable.map((m) =>
           `<option value="${m.machine_id}" ${m.status === "broken_down" ? "disabled" : ""} ${m.machine_id === state.selectedMachineId ? "selected" : ""}>${
             m.status === "broken_down" ? "● Broken — " : ""}${esc(m.name)} (${esc(m.location)})</option>`).join("");
       }
@@ -2853,6 +2867,207 @@
     // ========================================================================
     // Actions
     // ========================================================================
+    // ========================================================================
+    // Account (own password) and Admin (users, sites, machines)
+    // ========================================================================
+    const ROLE_NAME = { ...ROLE_LABEL, admin: "Administrator" };
+
+    function renderAccount() {
+      const forced = !!state.me.must_change_password;
+      const a = state.accountMsg || {};
+      $("view-account").innerHTML = `<div class="card p-6 space-y-4">
+        <div>
+          <h2 class="serif text-2xl" style="color: var(--navy);">${forced ? "Choose a new password" : "Change password"}</h2>
+          <p class="text-sm mt-1" style="color: var(--muted);">${forced ? "You are using a temporary password. Choose your own to continue." : "Use at least 8 characters."}</p>
+        </div>
+        ${a.ok ? `<div class="ack"><span class="tick">✓</span><div>${esc(a.ok)}</div></div>` : ""}
+        ${a.err ? `<div class="err"><span>!</span><div>${esc(a.err)}</div></div>` : ""}
+        <form id="form-account" class="space-y-3" autocomplete="off">
+          <div><label class="label block mb-1" for="acc-cur">${forced ? "Temporary password" : "Current password"}</label><input id="acc-cur" type="password" class="field" autocomplete="current-password" /></div>
+          <div><label class="label block mb-1" for="acc-new">New password</label><input id="acc-new" type="password" class="field" autocomplete="new-password" /></div>
+          <div><label class="label block mb-1" for="acc-new2">Repeat new password</label><input id="acc-new2" type="password" class="field" autocomplete="new-password" /></div>
+          <button type="submit" class="btn btn-primary">Save password</button>
+        </form></div>`;
+    }
+
+    async function submitAccount(e) {
+      e.preventDefault();
+      const cur = $("acc-cur").value, nw = $("acc-new").value, nw2 = $("acc-new2").value;
+      const show = (m) => { state.accountMsg = m; renderAccount(); };
+      if (!cur) return show({ err: "Enter your current password." });
+      if (nw.length < 8) return show({ err: "Use at least 8 characters for the new password." });
+      if (nw !== nw2) return show({ err: "The two new passwords do not match." });
+      try {
+        await apiRequest("POST", "/api/auth/change-password", { current_password: cur, new_password: nw });
+      } catch (err) { return show({ err: err.message }); }
+      const wasForced = !!state.me.must_change_password;
+      state.me.must_change_password = false;
+      state.accountMsg = { ok: "Password changed." };
+      if (wasForced) { state.activeView = viewsFor(state.me.role).includes("tasks") ? "tasks" : viewsFor(state.me.role)[0]; $("fleet-strip").classList.remove("hidden"); }
+      renderAll();
+    }
+
+    async function loadAdmin() {
+      state.admin = await apiRequest("GET", "/api/admin/overview");
+      state.adminDirty = true;
+      renderAdmin();
+    }
+
+    function renderAdmin() {
+      const root = $("view-admin");
+      if (!state.admin) { root.innerHTML = `<div class="card sk-card"></div>`; loadAdmin().catch((e) => { root.innerHTML = `<div class="err"><span>!</span><div>${esc(e.message)}</div></div>`; }); return; }
+      if (!state.adminDirty) return; // keep half-typed forms while the page re-syncs in the background
+      state.adminDirty = false;
+      const A = state.admin, n = state.adminNote || {};
+      const siteName = (id) => (A.sites.find((s) => s.site_id === id) || {}).name || "";
+      const siteBoxes = (picked) => A.sites.filter((s) => s.active || picked.includes(s.site_id)).map((s) =>
+        `<label class="flex items-center gap-2 text-sm"><input type="checkbox" data-f="site" value="${s.site_id}" ${picked.includes(s.site_id) ? "checked" : ""}/> ${esc(s.name)}</label>`).join("") || `<div class="text-xs" style="color:var(--muted);">Add a site first.</div>`;
+      const roleOpts = (sel) => A.roles.map((r) => `<option value="${r}" ${r === sel ? "selected" : ""}>${esc(ROLE_NAME[r] || r)}</option>`).join("");
+      const siteOpts = (sel) => A.sites.filter((s) => s.active || s.site_id === sel).map((s) => `<option value="${s.site_id}" ${s.site_id === sel ? "selected" : ""}>${esc(s.name)}</option>`).join("");
+      const fld = (label, f, val = "", extra = "") => `<div><label class="label block mb-1">${label}</label><input class="field" data-f="${f}" value="${esc(val)}" ${extra}/></div>`;
+
+      const userRows = A.users.map((u) => `
+        <div class="py-3" style="border-top:1px solid var(--line);" data-form="user" data-id="${u.user_id}">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0"><div class="font-semibold text-sm">${esc(u.name)} <span class="font-normal" style="color:var(--muted);">· ${esc(u.username)}</span></div>
+              <div class="text-xs" style="color:var(--muted);">${esc(ROLE_NAME[u.role] || u.role)} · ${u.all_sites ? "All sites" : esc(u.site_ids.map(siteName).join(", ") || "No site")}${u.must_change_password ? " · temporary password" : ""}</div></div>
+            <span class="pill ${u.is_active ? "t-green" : "t-gray"}"><i></i>${u.is_active ? "Active" : "Switched off"}</span>
+          </div>
+          <details class="mt-2"><summary class="text-xs font-semibold cursor-pointer" style="color:var(--muted);">Edit</summary>
+            <div class="mt-2 space-y-2.5">
+              ${fld("Name", "name", u.name)}
+              <div><label class="label block mb-1">Role</label><select class="field" data-f="role">${roleOpts(u.role)}</select></div>
+              <div><label class="label block mb-1">Sites</label><div class="space-y-1">${siteBoxes(u.site_ids)}</div>
+                <div class="text-xs mt-1" style="color:var(--muted);">Management, Central Store and Administrator see every site.</div></div>
+              <div class="flex flex-wrap gap-2"><button type="button" class="btn btn-primary btn-sm" data-admin="saveUser">Save</button>
+                <button type="button" class="btn btn-outline btn-sm" data-admin="resetPw">Reset password</button>
+                ${u.user_id === state.me.user_id ? "" : `<button type="button" class="btn ${u.is_active ? "btn-danger" : "btn-outline"} btn-sm" data-admin="toggleUser" data-active="${u.is_active ? 0 : 1}">${u.is_active ? "Switch off" : "Switch on"}</button>`}</div>
+            </div></details>
+        </div>`).join("");
+
+      const siteRows = A.sites.map((s) => `
+        <div class="py-3 flex flex-wrap items-center justify-between gap-2" style="border-top:1px solid var(--line);" data-form="site" data-id="${s.site_id}">
+          <div class="min-w-0"><div class="font-semibold text-sm">${esc(s.name)}</div><div class="text-xs" style="color:var(--muted);">${s.machines} machines · ${s.users} users</div></div>
+          <div class="flex flex-wrap items-center gap-2"><input class="field" style="width:9rem;" data-f="name" value="${esc(s.name)}" aria-label="Site name"/>
+            <button type="button" class="btn btn-outline btn-sm" data-admin="renameSite">Rename</button>
+            <button type="button" class="btn ${s.active ? "btn-danger" : "btn-outline"} btn-sm" data-admin="toggleSite" data-active="${s.active ? 0 : 1}">${s.active ? "Switch off" : "Switch on"}</button></div>
+        </div>`).join("");
+
+      const machineRows = A.machines.map((m) => `
+        <div class="py-3" style="border-top:1px solid var(--line);" data-form="machine" data-id="${m.machine_id}">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0"><div class="font-semibold text-sm">${esc(m.name)}${m.asset_code ? ` <span class="font-normal" style="color:var(--muted);">· ${esc(m.asset_code)}</span>` : ""}</div>
+              <div class="text-xs" style="color:var(--muted);">${esc(m.site || "No site")} · ${esc(m.location)}${m.make_model ? " · " + esc(m.make_model) : ""}</div></div>
+            <span class="pill ${m.retired ? "t-gray" : m.status === "broken_down" ? "t-red" : "t-green"}"><i></i>${m.retired ? "Retired" : m.status === "broken_down" ? "Broken down" : "Running"}</span>
+          </div>
+          <details class="mt-2"><summary class="text-xs font-semibold cursor-pointer" style="color:var(--muted);">Edit</summary>
+            <div class="mt-2 space-y-2.5">
+              ${fld("Name", "name", m.name)}${fld("Area within the site", "location", m.location)}
+              <div><label class="label block mb-1">Site</label><select class="field" data-f="site_id">${siteOpts(m.site_id)}</select></div>
+              ${fld("Asset code (optional)", "asset_code", m.asset_code)}${fld("Make / model (optional)", "make_model", m.make_model)}
+              <div class="flex flex-wrap gap-2"><button type="button" class="btn btn-primary btn-sm" data-admin="saveMachine">Save</button>
+                <button type="button" class="btn ${m.retired ? "btn-outline" : "btn-danger"} btn-sm" data-admin="retireMachine" data-retired="${m.retired ? 0 : 1}">${m.retired ? "Return to service" : "Retire machine"}</button></div>
+            </div></details>
+        </div>`).join("");
+
+      const auditRows = A.audit.map((a) => `<div class="py-2 text-xs" style="border-top:1px solid var(--line);"><span style="color:var(--muted);">${esc(new Date(a.at).toLocaleString())}</span> · <b>${esc(a.by)}</b> · ${esc(a.action)} · ${esc(a.detail)}</div>`).join("") || `<div class="text-xs" style="color:var(--muted);">Nothing yet.</div>`;
+
+      root.innerHTML = `
+        <div><h2 class="serif text-2xl" style="color: var(--navy);">Administration</h2>
+          <p class="text-sm mt-1" style="color: var(--muted);">Add people, sites and machines. Nothing here touches the breakdown workflow.</p></div>
+        ${n.ok ? `<div class="ack"><span class="tick">✓</span><div>${esc(n.ok)}${n.secret ? `<small>Temporary password for <b>${esc(n.secret.username)}</b>: <b style="user-select:all;font-family:var(--mono,monospace);">${esc(n.secret.password)}</b> — shown once. They must change it at first sign-in.</small>` : ""}</div></div>` : ""}
+        ${n.err ? `<div class="err"><span>!</span><div>${esc(n.err)}</div></div>` : ""}
+
+        <div class="card p-5"><div class="label mb-2">People · ${A.users.length}</div>
+          <details class="mb-3"><summary class="btn btn-outline btn-sm inline-flex cursor-pointer" style="width:auto;">Add person</summary>
+            <div class="mt-3 space-y-2.5" data-form="newUser">
+              ${fld("Full name", "name")}${fld("Username (lowercase, no spaces)", "username", "", 'autocapitalize="none"')}
+              <div><label class="label block mb-1">Role</label><select class="field" data-f="role">${roleOpts("site_office")}</select></div>
+              <div><label class="label block mb-1">Sites</label><div class="space-y-1">${siteBoxes([])}</div></div>
+              ${fld("Password (leave blank to generate one)", "password", "", 'type="text" autocomplete="off"')}
+              <button type="button" class="btn btn-primary btn-sm" data-admin="createUser">Create person</button>
+            </div></details>
+          ${userRows}</div>
+
+        <div class="card p-5"><div class="label mb-2">Sites · ${A.sites.length}</div>
+          <div class="flex items-end gap-2 mb-2" data-form="newSite"><div class="flex-1">${fld("New site name", "name")}</div><button type="button" class="btn btn-primary btn-sm" data-admin="createSite">Add site</button></div>
+          ${siteRows}</div>
+
+        <div class="card p-5"><div class="label mb-2">Machines · ${A.machines.length}</div>
+          <details class="mb-3"><summary class="btn btn-outline btn-sm inline-flex cursor-pointer" style="width:auto;">Add machine</summary>
+            <div class="mt-3 space-y-2.5" data-form="newMachine">
+              ${fld("Name", "name")}${fld("Area within the site", "location")}
+              <div><label class="label block mb-1">Site</label><select class="field" data-f="site_id">${siteOpts("")}</select></div>
+              ${fld("Asset code (optional)", "asset_code")}${fld("Make / model (optional)", "make_model")}
+              <button type="button" class="btn btn-primary btn-sm" data-admin="createMachine">Add machine</button>
+            </div></details>
+          <details class="mb-3"><summary class="btn btn-outline btn-sm inline-flex cursor-pointer" style="width:auto;">Import from CSV</summary>
+            <div class="mt-3 space-y-2" data-form="importMachines">
+              <div class="text-xs" style="color:var(--muted);">Columns: <b>name, location, site</b> (required), <b>asset_code, make_model</b> (optional). Unknown sites are created. If any row has a problem, nothing is imported.</div>
+              <input type="file" accept=".csv,text/csv" data-f="file" class="upload-input" style="max-width:100%;"/>
+              <button type="button" class="btn btn-primary btn-sm" data-admin="importMachines">Import machines</button>
+            </div></details>
+          ${machineRows}</div>
+
+        <div class="card p-5"><div class="label mb-2">Recent changes</div>${auditRows}</div>`;
+    }
+
+    function adminForm(btn) { return btn.closest("[data-form]"); }
+    const adminField = (form, f) => { const el = form.querySelector(`[data-f="${f}"]`); return el ? el.value.trim() : ""; };
+    const adminSiteIds = (form) => [...form.querySelectorAll('[data-f="site"]:checked')].map((e) => e.value);
+
+    async function adminAction(btn) {
+      const form = adminForm(btn), id = form.dataset.id, act = btn.dataset.admin;
+      const call = (method, path, body) => apiRequest(method, path, body);
+      const secret = (r, u) => ({ username: u, password: r.temporary_password });
+      try {
+        let note = { ok: "Saved." };
+        if (act === "createUser") {
+          const r = await call("POST", "/api/admin/users", { name: adminField(form, "name"), username: adminField(form, "username").toLowerCase(), role: adminField(form, "role"), site_ids: adminSiteIds(form), password: adminField(form, "password") || null });
+          note = { ok: `${r.user.name} added.`, secret: secret(r, r.user.username) };
+        } else if (act === "saveUser") {
+          await call("PUT", `/api/admin/users/${id}`, { name: adminField(form, "name"), role: adminField(form, "role"), site_ids: adminSiteIds(form) });
+          note = { ok: "Person updated." };
+        } else if (act === "toggleUser") {
+          const on = btn.dataset.active === "1";
+          if (!on && !confirm("Switch this person off? They will be signed out and cannot log in until switched on again.")) return;
+          await call("PUT", `/api/admin/users/${id}`, { is_active: on });
+          note = { ok: on ? "Person switched on." : "Person switched off." };
+        } else if (act === "resetPw") {
+          if (!confirm("Reset this person's password? Their current password stops working.")) return;
+          const r = await call("POST", `/api/admin/users/${id}/reset-password`);
+          note = { ok: "Password reset.", secret: secret(r, r.user.username) };
+        } else if (act === "createSite") {
+          await call("POST", "/api/admin/sites", { name: adminField(form, "name") }); note = { ok: "Site added." };
+        } else if (act === "renameSite") {
+          await call("PUT", `/api/admin/sites/${id}`, { name: adminField(form, "name") }); note = { ok: "Site renamed." };
+        } else if (act === "toggleSite") {
+          await call("PUT", `/api/admin/sites/${id}`, { active: btn.dataset.active === "1" }); note = { ok: "Site updated." };
+        } else if (act === "createMachine") {
+          await call("POST", "/api/admin/machines", { name: adminField(form, "name"), location: adminField(form, "location"), site_id: adminField(form, "site_id"), asset_code: adminField(form, "asset_code") || null, make_model: adminField(form, "make_model") || null });
+          note = { ok: "Machine added." };
+        } else if (act === "saveMachine") {
+          await call("PUT", `/api/admin/machines/${id}`, { name: adminField(form, "name"), location: adminField(form, "location"), site_id: adminField(form, "site_id"), asset_code: adminField(form, "asset_code"), make_model: adminField(form, "make_model") });
+          note = { ok: "Machine updated." };
+        } else if (act === "retireMachine") {
+          const retire = btn.dataset.retired === "1";
+          if (retire && !confirm("Retire this machine? It disappears from reporting but its history is kept.")) return;
+          await call("PUT", `/api/admin/machines/${id}`, { retired: retire }); note = { ok: retire ? "Machine retired." : "Machine back in service." };
+        } else if (act === "importMachines") {
+          const file = form.querySelector('[data-f="file"]').files[0];
+          if (!file) throw new Error("Choose a CSV file first.");
+          const r = await call("POST", "/api/admin/machines/import", { csv: await file.text() });
+          if (r.errors.length) throw new Error("Nothing was imported. " + r.errors.slice(0, 8).join(" "));
+          note = { ok: `Imported ${r.created} machines${r.sites_created ? ` and ${r.sites_created} new sites` : ""}.` };
+        }
+        state.adminNote = note;
+      } catch (err) {
+        state.adminNote = { err: err.message };
+      }
+      await loadAdmin();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
     function field(id, name) {
       const el = document.querySelector(`[data-draft="${id}:${name}"]`);
       return el ? el.value.trim() : "";
@@ -3161,7 +3376,15 @@
         const b = e.target.closest("[data-view-tab]");
         if (!b) return;
         state.activeView = b.getAttribute("data-view-tab");
+        if (state.activeView === "admin") { state.admin = null; state.adminNote = null; } // reload fresh on every visit
         renderAll();
+      });
+
+      $("btn-account").addEventListener("click", () => { state.accountMsg = null; state.activeView = "account"; renderAll(); });
+      $("view-account").addEventListener("submit", (e) => { if (e.target.id === "form-account") submitAccount(e); });
+      $("view-admin").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-admin]");
+        if (b) { e.preventDefault(); adminAction(b); }
       });
 
       $("btn-reset-demo").addEventListener("click", async () => {

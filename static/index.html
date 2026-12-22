@@ -334,6 +334,15 @@
       font-variant-numeric: tabular-nums;
     }
     html.theme-dark body.signed-in #main-wrapper { max-width: 56rem; }
+    .pipe-bar { display: flex; gap: 2px; height: 2.25rem; border-radius: 8px; overflow: hidden; }
+    .pipe-seg { min-width: 1.5rem; border: 0; cursor: pointer; font: 600 0.75rem 'IBM Plex Mono', ui-monospace, monospace; color: #04222b; background: #22d3ee; }
+    .pipe-seg:hover { filter: brightness(1.1); }
+    .pipe-seg.over { background: #fb7185; color: #3b0610; }
+    .pipe-legend { display: flex; flex-wrap: wrap; gap: 0.35rem 0.5rem; }
+    .pipe-key { border: 1px solid var(--line); background: transparent; color: var(--ink); border-radius: 999px; padding: 0.15rem 0.6rem; font-size: 0.75rem; cursor: pointer; }
+    .pipe-key b { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
+    .pipe-key.over { border-color: #fb7185; color: #be123c; }
+    html.theme-dark .pipe-key.over { color: #fda4af; }
 
     /* machine history table — fixed columns, readable on dark dashboard */
     .mh-grid {
@@ -1435,13 +1444,19 @@
 
     <section id="view-dashboard" class="space-y-5 hidden">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="serif text-2xl" style="color: var(--navy);">Fleet overview</h2>
+        <div class="min-w-0">
+          <h2 class="serif text-2xl" style="color: var(--navy);">Fleet overview</h2>
+          <div id="dash-meta" class="text-xs mt-1" style="color:var(--muted);"></div>
+        </div>
         <div class="flex flex-wrap items-center gap-2">
           <button type="button" data-csv-export="machines" class="btn btn-outline btn-sm">Machine summary CSV</button>
           <button type="button" data-csv-export="stages" class="btn btn-outline btn-sm">Stage metrics CSV</button>
         </div>
       </div>
-      <div id="kpi-row" class="grid grid-cols-2 sm:grid-cols-4 gap-3"></div>
+      <div id="kpi-row" class="grid grid-cols-2 sm:grid-cols-3 gap-3"></div>
+      <div id="dash-pipeline" class="card p-5"></div>
+      <div id="dash-attention" class="card overflow-hidden"></div>
+      <div id="dash-sites" class="card overflow-hidden hidden"></div>
       <div class="card overflow-hidden">
         <div class="px-5 py-4" style="border-bottom:1px solid var(--line);">
           <span class="label">Open breakdowns by workflow step</span>
@@ -1456,6 +1471,7 @@
         <div class="px-5 py-4" style="border-bottom:1px solid var(--line);">
           <div class="label">Machine history · last 12 months</div>
           <div id="machine-history-summary" class="text-xs mt-1" style="color:var(--muted);"></div>
+          <input id="mh-search" type="search" class="field mt-3" placeholder="Search machine or site" aria-label="Search machines" />
         </div>
         <div id="machine-history"></div>
       </div>
@@ -2741,7 +2757,8 @@
     // Each breakdown ticket counts once (open ones included); cost is the recorded repair cost of closed tickets.
     function renderMachineHistory() {
       const since = nowMs() - 365 * 86400000;
-      const rows = state.machines.map((m) => {
+      const q = ($("mh-search")?.value || "").trim().toLowerCase();
+      const rows = state.machines.filter((m) => !m.retired && (!q || `${m.name} ${m.location}`.toLowerCase().includes(q))).map((m) => {
         const list = state.tickets
           .filter((t) => t.machine_id === m.machine_id && new Date(t.created_at).getTime() >= since)
           .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
@@ -2824,20 +2841,104 @@
         .join("");
     }
 
+    function renderDashPipeline(mt, openT) {
+      const stages = STAGE_ORDER.map((s) => ({ s, n: mt.tickets_by_stage[s] || 0, over: mt.overdue_by_stage[s] || 0 })).filter((x) => x.n);
+      if (!stages.length) {
+        $("dash-pipeline").innerHTML = `<div class="label">Open breakdowns by step</div><div class="text-sm mt-2" style="color:var(--muted);">No open breakdowns. The whole fleet is running.</div>`;
+        return;
+      }
+      const big = stages.reduce((a, b) => (b.n > a.n ? b : a));
+      $("dash-pipeline").innerHTML = `
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <span class="label">Where open breakdowns are stuck</span>
+          <span class="text-xs" style="color:var(--muted);">Biggest queue: <strong style="color:var(--ink);">${esc(stageLabel(big.s))}</strong> (${big.n})</span>
+        </div>
+        <div class="pipe-bar mt-3" role="list">${stages.map((x) =>
+          `<button type="button" role="listitem" class="pipe-seg ${x.over ? "over" : ""}" style="flex:${x.n};" data-stage-jump="${x.s}" title="${esc(stageLabel(x.s))}: ${x.n} open${x.over ? ", " + x.over + " overdue" : ""}">${x.n}</button>`).join("")}</div>
+        <div class="pipe-legend mt-3">${stages.map((x) =>
+          `<button type="button" class="pipe-key ${x.over ? "over" : ""}" data-stage-jump="${x.s}"><b>${x.n}</b> ${esc(stageLabel(x.s))}${x.over ? ` · ${x.over} overdue` : ""}</button>`).join("")}</div>`;
+    }
+
+    function renderDashAttention(openT) {
+      const now = nowMs();
+      const late = openT.filter((t) => t.is_overdue && t.sla_due_at)
+        .map((t) => ({ t, by: (now - new Date(t.sla_due_at).getTime()) / 3600000 }))
+        .sort((a, b) => b.by - a.by);
+      const head = `<div class="px-5 py-4" style="border-bottom:1px solid var(--line);">
+        <span class="label">Needs attention</span>
+        <div class="text-xs mt-1" style="color:var(--muted);">${late.length ? `${late.length} step${late.length === 1 ? " is" : "s are"} past the time limit, longest overdue first.` : "Nothing is past its time limit."}</div></div>`;
+      const rows = late.slice(0, 5).map(({ t, by }) => {
+        const m = getMachine(t.machine_id);
+        return `<div class="px-5 py-3 flex flex-wrap items-start justify-between gap-2" style="border-top:1px solid var(--line);">
+          <div class="min-w-0">
+            <div class="font-semibold text-[15px]">${esc(m ? m.name : "Machine")}</div>
+            <div class="text-xs mt-0.5" style="color:var(--muted);">${esc(m ? m.location : "")}</div>
+            <div class="text-[13px] mt-1.5">${esc(t.issue_description || "Problem not recorded yet")}</div>
+          </div>
+          <div class="text-right shrink-0 space-y-1">
+            <div class="flex justify-end">${statusBadge(t)}</div>
+            <div class="text-xs" style="color:#be123c;font-weight:600;">Overdue by ${formatDuration(by)}</div>
+            <button type="button" data-board-focus="${t.ticket_id}" class="text-xs font-semibold underline underline-offset-2" style="color:var(--navy);">Open on board</button>
+          </div></div>`;
+      }).join("");
+      const more = late.length > 5 ? `<div class="px-5 py-3 text-xs" style="border-top:1px solid var(--line);color:var(--muted);">+ ${late.length - 5} more. Open the step below to see all of them.</div>` : "";
+      $("dash-attention").innerHTML = head + rows + more;
+    }
+
+    function renderDashSites(fleet) {
+      const el = $("dash-sites");
+      const names = [...new Set(fleet.map((m) => m.site || "No site"))].sort();
+      if (names.length < 2) { el.classList.add("hidden"); return; }
+      el.classList.remove("hidden");
+      const rows = names.map((n) => {
+        const ms = fleet.filter((m) => (m.site || "No site") === n);
+        const ids = new Set(ms.map((m) => m.machine_id));
+        const open = state.tickets.filter((t) => t.status !== "closed" && ids.has(t.machine_id));
+        const down = ms.filter((m) => m.status === "broken_down").length;
+        const over = open.filter((t) => t.is_overdue).length;
+        const pct = Math.round(((ms.length - down) / ms.length) * 100);
+        return `<tr style="border-top:1px solid var(--line);"><td class="py-3 px-5 font-semibold">${esc(n)}</td>
+          <td class="py-3 px-4 text-right">${ms.length}</td>
+          <td class="py-3 px-4 text-right font-semibold" style="color:${down ? "#be123c" : "inherit"};">${down}</td>
+          <td class="py-3 px-4 text-right">${open.length}</td>
+          <td class="py-3 px-4 text-right font-semibold" style="color:${over ? "#be123c" : "#b4b0a6"};">${over}</td>
+          <td class="py-3 px-5 text-right" style="color:var(--muted);">${pct}%</td></tr>`;
+      }).join("");
+      el.innerHTML = `<div class="px-5 py-4" style="border-bottom:1px solid var(--line);"><span class="label">By site</span></div>
+        <div class="overflow-x-auto"><table class="w-full text-left text-sm">
+        <thead><tr class="label dashboard-table-head"><th class="py-3 px-5 font-semibold">Site</th><th class="py-3 px-4 text-right font-semibold">Machines</th><th class="py-3 px-4 text-right font-semibold">Down</th><th class="py-3 px-4 text-right font-semibold">Open</th><th class="py-3 px-4 text-right font-semibold">Overdue</th><th class="py-3 px-5 text-right font-semibold">Available</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>`;
+    }
+
     function renderDashboard() {
       renderMachineHistory();
       const mt = state.metrics;
       if (!mt) return;
       const pastSla = Object.values(mt.overdue_by_stage).reduce((a, b) => a + b, 0);
+      const fleet = state.machines.filter((m) => !m.retired);
+      const openT = state.tickets.filter((t) => t.status !== "closed");
+      const down = mt.total_machines_broken;
+      const avail = fleet.length ? Math.max(0, ((fleet.length - down) / fleet.length) * 100) : null;
+      const availTxt = avail == null ? "—" : (Number.isInteger(avail) ? avail : avail.toFixed(1)) + "%";
+      const availAccent = avail == null ? "#22d3ee" : avail >= 90 ? "#2dd4bf" : avail >= 75 ? "#fbbf24" : "#fb7185";
+      const scope = state.me.sites && state.me.sites.length && !["management", "central_store", "admin"].includes(state.me.role)
+        ? state.me.sites.join(", ") : "All sites";
+      $("dash-meta").textContent = `${ROLE_LABEL[state.me.role] || state.me.role} · ${scope} · Updated ${new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true })}`;
       const kpi = (label, value, accent, sub = "") =>
         `<div class="card kpi-tile p-4" style="--kpi-accent:${accent};">
           <div class="label">${label}</div>
-          <div class="kpi-value serif text-[28px] leading-tight mt-1.5" style="color:${accent};">${value}</div>
+          <div class="kpi-value serif text-[26px] leading-tight mt-1.5" style="color:${accent};">${value}</div>
           <div class="text-xs mt-0.5" style="color:var(--muted);">${sub || "&nbsp;"}</div></div>`;
       $("kpi-row").innerHTML =
-        kpi("Machines down", mt.total_machines_broken, "#fb7185", `of ${state.machines.length} in fleet`) +
+        kpi("Machines down", down, down ? "#fb7185" : "#2dd4bf", `of ${fleet.length} in fleet`) +
+        kpi("Availability", availTxt, availAccent, "machines running now") +
+        kpi("Open breakdowns", openT.length, "#22d3ee", openT.length ? "being worked on" : "none open") +
         kpi("Overdue steps", pastSla, pastSla ? "#fb7185" : "#2dd4bf", pastSla ? "needs attention" : "all on track") +
-        kpi("Avg downtime", mt.average_downtime_hours == null ? "—" : formatDuration(mt.average_downtime_hours), "#22d3ee", `${mt.closed_tickets} closed`);
+        kpi("Avg downtime", mt.average_downtime_hours == null ? "—" : formatDuration(mt.average_downtime_hours), "#22d3ee", `${mt.cleared_tickets} repaired`) +
+        kpi("Repair cost", inr(mt.total_repair_cost), "#22d3ee", `${mt.closed_tickets} closed`);
+      renderDashPipeline(mt, openT);
+      renderDashAttention(openT);
+      renderDashSites(fleet);
       $("stage-table").innerHTML = STAGE_ORDER.flatMap((s) => {
         const openN = mt.tickets_by_stage[s] || 0;
         const over = mt.overdue_by_stage[s] || 0;
@@ -3481,6 +3582,21 @@
         renderMachineHistory();
       });
 
+      $("mh-search").addEventListener("input", renderMachineHistory);
+      $("dash-attention").addEventListener("click", (e) => {
+        const focus = e.target.closest("[data-board-focus]");
+        if (!focus) return;
+        state.boardFocusTicket = focus.getAttribute("data-board-focus");
+        state.activeView = "board";
+        renderAll();
+      });
+      $("dash-pipeline").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-stage-jump]");
+        if (!b) return;
+        state.stageDrilldown = b.getAttribute("data-stage-jump");
+        renderDashboard();
+        $("stage-table").scrollIntoView({ behavior: "smooth", block: "start" });
+      });
       $("stage-table").addEventListener("click", (e) => {
         const focus = e.target.closest("[data-board-focus]");
         if (focus) {
